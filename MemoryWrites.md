@@ -114,3 +114,13 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Added selected slot details status action and richer slot-selection status (target + controller/type/channel/number).
 - Added mapping rename menu text field.
 - Build/dist passes.
+
+## 2026-12-05 - Sweep pass (bugs/accessibility/stability/cleanup/refinements)
+- Fixed NaN/Inf guards in applyAssignment.
+- Removed dead statusDirty field and fixed stale binding-match comment.
+- Slot param edits now apply only in Edit mode.
+- Learn/assign armed states are disarmed/canceled safely when switching to Live mode.
+- Added "Cancel learn/assign actions" menu item.
+- Added learn-slot-target/midi edit-mode guards.
+- Kept trigger debounce and controller-source matching strict by controller input index.
+- Verified build + dist pass.
