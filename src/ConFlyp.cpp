@@ -185,6 +185,28 @@ struct ConFlyp : Module {
 	int selectedSlot() { return clamp((int)std::round(params[CONTROL_SLOT_PARAM].getValue()), 0, kSlotsPerMapping-1); }
 	bool isEditMode() { return params[MODE_PARAM].getValue() < 0.5f; }
 
+	int findNextUsedSlot(int start, int dir = 1) {
+		auto& ms = currentMappingSet();
+		for (int i = 1; i <= kSlotsPerMapping; i++) {
+			int idx = (start + dir * i + kSlotsPerMapping * 10) % kSlotsPerMapping;
+			if (ms.slots[idx].hasTarget) return idx;
+		}
+		return -1;
+	}
+	int findNextEmptySlotFrom(int start, int dir = 1) {
+		auto& ms = currentMappingSet();
+		for (int i = 1; i <= kSlotsPerMapping; i++) {
+			int idx = (start + dir * i + kSlotsPerMapping * 10) % kSlotsPerMapping;
+			if (!ms.slots[idx].hasTarget) return idx;
+		}
+		return -1;
+	}
+	void jumpToSlot(int idx) {
+		if (idx < 0 || idx >= kSlotsPerMapping) return;
+		params[CONTROL_SLOT_PARAM].setValue((float)idx);
+		// sync/status will happen on next process frame
+	}
+
 	MappingSet& currentMappingSet() { return contexts[selectedContext()].mappings[selectedMapping()]; }
 	ControlAssignment& currentSlot() { return currentMappingSet().slots[selectedSlot()]; }
 
@@ -931,6 +953,30 @@ struct ConFlypWidget : ModuleWidget {
 			m->setStatus(string::f("Slot %d Ctrl%d %s ch%d #%d -> %s", m->selectedSlot()+1, a.midi.controllerIndex+1,
 				a.midi.type==MSG_CC?"CC":a.midi.type==MSG_NOTE?"Note":a.midi.type==MSG_PITCH_BEND?"Pitch":"PC",
 				a.midi.channel, a.midi.number, target.c_str()));
+		}));
+		menu->addChild(createMenuItem("Jump to next used slot", "", [=]() {
+			int idx = m->findNextUsedSlot(m->selectedSlot(), +1);
+			if (idx < 0) { m->setStatus("No used slots in this mapping."); return; }
+			m->jumpToSlot(idx);
+		}));
+		menu->addChild(createMenuItem("Jump to next empty slot", "", [=]() {
+			int idx = m->findNextEmptySlotFrom(m->selectedSlot(), +1);
+			if (idx < 0) { m->setStatus("No empty slots in this mapping."); return; }
+			m->jumpToSlot(idx);
+		}));
+		menu->addChild(createSubmenuItem("Used slots (jump to)", "", [=](Menu* sub) {
+			auto& ms = m->currentMappingSet();
+			int count = 0;
+			for (int i = 0; i < kSlotsPerMapping; i++) {
+				auto& a = ms.slots[i];
+				if (!a.hasTarget) continue;
+				count++;
+				std::string target = a.targetModuleName + ": " + a.targetParamName;
+				const char* typeName = a.midi.type==MSG_CC?"CC":a.midi.type==MSG_NOTE?"Note":a.midi.type==MSG_PITCH_BEND?"Pitch":"PC";
+				std::string label = string::f("Slot %d: C%d %s ch%d #%d -> %s", i+1, a.midi.controllerIndex+1, typeName, a.midi.channel, a.midi.number, target.c_str());
+				sub->addChild(createMenuItem(label, "", [=]() { m->jumpToSlot(i); }));
+			}
+			if (count == 0) sub->addChild(createMenuLabel("(No used slots)"));
 		}));
 		menu->addChild(createMenuItem("Set active context = selected context", "", [=]() { m->setActiveContext(m->selectedContext()); }));
 		menu->addChild(createMenuItem("Set active mapping = selected mapping", "", [=]() { m->params[ConFlyp::ACTIVE_MAPPING_PARAM].setValue((float)m->selectedMapping()); m->setStatus(string::f("Active mapping: %d.", m->selectedMapping()+1)); }));
