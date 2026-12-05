@@ -106,3 +106,11 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Added simple debounce for context/mapping trigger actions.
 - Control-agnostic mapping retained.
 - Build/dist passes: `dist/ConFlyp-2.0.0-mac-arm64.vcvplugin`.
+
+## 2026-12-05 - Recommendations implemented
+- Context next/previous now follows mode: Edit mode changes selected context, Live mode changes active context.
+- Added "Set active context = selected context" and "Set active mapping = selected mapping" menu actions.
+- Added per-slot target learn (button + armed touch capture).
+- Added selected slot details status action and richer slot-selection status (target + controller/type/channel/number).
+- Added mapping rename menu text field.
+- Build/dist passes.
