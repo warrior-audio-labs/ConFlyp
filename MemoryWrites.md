@@ -48,3 +48,10 @@ Persistent project memory for the agent across sessions. Update this file when d
 
 ## 2026-12-05 - Implementation plan
 - Added `ConFlyp_Implementation_Plan.md` (scaffold, data model, core behavior, MIDI binding/portability, UI/accessibility, quality pass).
+
+
+## 2026-12-05 - Scaffold
+- Created plugin skeleton (plugin.json, Makefile, src, res, .gitignore).
+- Minimal ConFlyp module compiles (basic param IDs, 16 contexts / 4 mappings data model skeleton).
+- Git repo initialized and initial commit created: `a9cdaf9` "Initial ConFlyp scaffold and design docs".
+- Next: lock JSON schema/device-binding data format, then implement behavior phases.
