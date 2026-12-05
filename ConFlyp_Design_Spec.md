@@ -107,9 +107,14 @@ Map23-style fields (per assignment):
 - Validate/clamp on import; ignore unknown fields.
 - Must store enough device info for cross-machine rebind.
 
-## Open design decisions (need to confirm before coding this structure)
-- How 4 MIDI controllers are exposed: 4 fixed MIDI input ports/selectors on the module, or 4 device slots in menu.
-- Assignment flow UI: one focused control slot at a time (recommended) vs bulk only.
-- Whether "92 physical controls" means 92 assignments per mapping (recommended interpretation) with one target each.
-- How to show/edit control assignments accessibly (focused slot editor like map23).
-- Whether mapping navigation moves selected mapping, active mapping, or both (needs clear rule).
+## Confirmed design decisions (2026-12-05)
+- **92 physical controls = 92 control assignments per mapping** (each assignment = 1 MIDI control mapped to 1 VCV target).
+- **4 MIDI controller device selectors** (Controller 1-4). If only one MIDI controller is present, default to that one.
+- **Assignment flow:** user selects a context/mapping, does assigning, and controls are placed into slots automatically (auto-next free slot). No manual slot picking required for normal assignment.
+- Slot placement/status must still be visible/readable for accessibility (clear status like “Assigned to slot 12”).
+
+## Open design decisions (still to confirm before coding this structure)
+- Where the 4 controller selectors live (module params vs context menu) while staying RackAccess-friendly.
+- How mapping navigation behaves (moves selected mapping, active mapping, or both) — must be explicit.
+- Whether controller 1 is the only default active source when one device is present, and how controls from controllers 2-4 are learned/identified.
+

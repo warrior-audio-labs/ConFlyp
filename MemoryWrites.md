@@ -73,3 +73,8 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Rewrote `ConFlyp_Design_Spec.md` and `ConFlyp_Implementation_Plan.md` to match clarified model.
 - Clarified terminology: context = performance slot; mapping = set of MIDI controls; control assignment = one MIDI control -> one VCV target.
 - Current scaffold/build is outdated against this structure and needs rework.
+
+## 2026-12-05 - Design decisions confirmed (batch)
+- 92 physical controls = 92 control assignments per mapping (1 MIDI control -> 1 VCV target each).
+- 4 MIDI controller device selectors (Controller 1-4). If only one MIDI controller is present, default to that one.
+- Assignment flow: select context/mapping, do assigning, controls are placed in slots automatically (auto-next free slot). Status must remain readable.
