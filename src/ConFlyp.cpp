@@ -143,6 +143,111 @@ struct ConFlyp : Module {
 		params[STATUS_PARAM].setValue(v);
 	}
 
+	json_t* midiBindingToJson(const MidiBinding& b) const {
+		json_t* j = json_object();
+		json_object_set_new(j, "deviceName", json_string(b.deviceName.c_str()));
+		json_object_set_new(j, "driverId", json_integer(b.driverId));
+		json_object_set_new(j, "deviceId", json_integer(b.deviceId));
+		json_object_set_new(j, "channel", json_integer(b.channel));
+		json_object_set_new(j, "type", json_integer((int) b.type));
+		json_object_set_new(j, "number", json_integer(b.number));
+		return j;
+	}
+
+	void midiBindingFromJson(const json_t* j, MidiBinding& b) {
+		if (!j || !json_is_object(j)) return;
+		json_t* v;
+		if ((v = json_object_get(j, "deviceName")) && json_is_string(v)) b.deviceName = json_string_value(v);
+		if ((v = json_object_get(j, "driverId")) && json_is_integer(v)) b.driverId = (int) json_integer_value(v);
+		if ((v = json_object_get(j, "deviceId")) && json_is_integer(v)) b.deviceId = (int) json_integer_value(v);
+		if ((v = json_object_get(j, "channel")) && json_is_number(v)) b.channel = clamp((int) json_number_value(v), 0, 16);
+		if ((v = json_object_get(j, "type")) && json_is_integer(v)) b.type = (MessageType) clamp((int) json_integer_value(v), 0, MESSAGE_TYPE_LEN - 1);
+		if ((v = json_object_get(j, "number")) && json_is_number(v)) b.number = clamp((int) json_number_value(v), 0, 127);
+	}
+
+	json_t* mappingToJson(const Mapping& m) const {
+		json_t* j = json_object();
+		json_object_set_new(j, "enabled", json_boolean(m.enabled));
+		json_object_set_new(j, "hasTarget", json_boolean(m.hasTarget));
+		json_object_set_new(j, "targetModuleId", json_integer((json_int_t) m.targetModuleId));
+		json_object_set_new(j, "targetParamId", json_integer(m.targetParamId));
+		json_object_set_new(j, "targetModuleName", json_string(m.targetModuleName.c_str()));
+		json_object_set_new(j, "targetParamName", json_string(m.targetParamName.c_str()));
+		json_object_set_new(j, "midi", midiBindingToJson(m.midi));
+		json_object_set_new(j, "minValue", json_real(m.minValue));
+		json_object_set_new(j, "maxValue", json_real(m.maxValue));
+		json_object_set_new(j, "slewMs", json_real(m.slewMs));
+		return j;
+	}
+
+	void mappingFromJson(const json_t* j, Mapping& m) {
+		if (!j || !json_is_object(j)) return;
+		json_t* v;
+		if ((v = json_object_get(j, "enabled"))) m.enabled = json_is_true(v);
+		if ((v = json_object_get(j, "hasTarget"))) m.hasTarget = json_is_true(v);
+		if ((v = json_object_get(j, "targetModuleId")) && json_is_integer(v)) m.targetModuleId = json_integer_value(v);
+		if ((v = json_object_get(j, "targetParamId")) && json_is_integer(v)) m.targetParamId = (int) json_integer_value(v);
+		if ((v = json_object_get(j, "targetModuleName")) && json_is_string(v)) m.targetModuleName = json_string_value(v);
+		if ((v = json_object_get(j, "targetParamName")) && json_is_string(v)) m.targetParamName = json_string_value(v);
+		if ((v = json_object_get(j, "midi"))) midiBindingFromJson(v, m.midi);
+		if ((v = json_object_get(j, "minValue")) && json_is_number(v)) m.minValue = clamp((float) json_number_value(v), 0.f, 1.f);
+		if ((v = json_object_get(j, "maxValue")) && json_is_number(v)) m.maxValue = clamp((float) json_number_value(v), 0.f, 1.f);
+		if ((v = json_object_get(j, "slewMs")) && json_is_number(v)) m.slewMs = clamp((float) json_number_value(v), 0.f, 2000.f);
+	}
+
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "formatVersion", json_integer(1));
+		json_object_set_new(rootJ, "activeContext", json_integer(activeContext));
+		json_object_set_new(rootJ, "selectedContext", json_integer(selectedContext()));
+		json_object_set_new(rootJ, "selectedMapping", json_integer(selectedMapping()));
+
+		json_t* contextsJ = json_array();
+		for (int c = 0; c < CONTEXT_COUNT; c++) {
+			json_t* cj = json_object();
+			json_object_set_new(cj, "name", json_string(contexts[c].name.c_str()));
+			json_object_set_new(cj, "enabled", json_boolean(contexts[c].enabled));
+			json_object_set_new(cj, "hasSwitchTrigger", json_boolean(contexts[c].hasSwitchTrigger));
+			json_object_set_new(cj, "switchTrigger", midiBindingToJson(contexts[c].switchTrigger));
+			json_t* mapsJ = json_array();
+			for (int m = 0; m < MAPPINGS_PER_CONTEXT; m++)
+				json_array_append_new(mapsJ, mappingToJson(contexts[c].mappings[m]));
+			json_object_set_new(cj, "mappings", mapsJ);
+			json_array_append_new(contextsJ, cj);
+		}
+		json_object_set_new(rootJ, "contexts", contextsJ);
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		if (!rootJ) return;
+		json_t* v;
+		if ((v = json_object_get(rootJ, "activeContext")) && json_is_integer(v)) activeContext = clamp((int) json_integer_value(v), 0, CONTEXT_COUNT - 1);
+		if ((v = json_object_get(rootJ, "selectedContext")) && json_is_integer(v)) params[CONTEXT_PARAM].setValue((float) clamp((int) json_integer_value(v), 0, CONTEXT_COUNT - 1));
+		if ((v = json_object_get(rootJ, "selectedMapping")) && json_is_integer(v)) params[MAPPING_PARAM].setValue((float) clamp((int) json_integer_value(v), 0, MAPPINGS_PER_CONTEXT - 1));
+
+		json_t* contextsJ = json_object_get(rootJ, "contexts");
+		if (contextsJ && json_is_array(contextsJ)) {
+			size_t n = std::min((size_t) CONTEXT_COUNT, json_array_size(contextsJ));
+			for (size_t c = 0; c < n; c++) {
+				json_t* cj = json_array_get(contextsJ, c);
+				if (!cj || !json_is_object(cj)) continue;
+				if ((v = json_object_get(cj, "name")) && json_is_string(v)) contexts[c].name = json_string_value(v);
+				if ((v = json_object_get(cj, "enabled"))) contexts[c].enabled = json_is_true(v);
+				if ((v = json_object_get(cj, "hasSwitchTrigger"))) contexts[c].hasSwitchTrigger = json_is_true(v);
+				if ((v = json_object_get(cj, "switchTrigger"))) midiBindingFromJson(v, contexts[c].switchTrigger);
+				json_t* mapsJ = json_object_get(cj, "mappings");
+				if (mapsJ && json_is_array(mapsJ)) {
+					size_t mn = std::min((size_t) MAPPINGS_PER_CONTEXT, json_array_size(mapsJ));
+					for (size_t m = 0; m < mn; m++) {
+						mappingFromJson(json_array_get(mapsJ, m), contexts[c].mappings[m]);
+					}
+				}
+			}
+		}
+		params[ACTIVE_CONTEXT_PARAM].setValue((float) activeContext);
+	}
+
 	void process(const ProcessArgs& args) override {
 		(void) args;
 		// Skeleton: behavior implemented in next phases.

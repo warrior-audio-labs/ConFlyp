@@ -103,7 +103,8 @@ Only mappings in the active context are applied to MIDI input.
 ## MIDI binding
 - All MIDI-learned assignments are bound to a specific MIDI controller/device as well as channel and message details.
 - This includes: mapping controls, context-switch triggers, and mapping-navigation controls.
-- Design must still support cross-machine portability (device names may differ across machines), so bindings need a sensible fallback/matching strategy.
+- JSON stores per-binding: `deviceName`, `driverId`, `deviceId` (last-known), `channel`, `type`, `number`.
+- Cross-machine fallback strategy (v1): match by device name when available; if not found, keep binding stored and allow rebind (do not crash). Exact runtime matching rules will be finalized during implementation.
 
 ## Cross-machine portability
 - Save all contexts in patch JSON.

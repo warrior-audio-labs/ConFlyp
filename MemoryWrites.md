@@ -55,3 +55,9 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Minimal ConFlyp module compiles (basic param IDs, 16 contexts / 4 mappings data model skeleton).
 - Git repo initialized and initial commit created: `a9cdaf9` "Initial ConFlyp scaffold and design docs".
 - Next: lock JSON schema/device-binding data format, then implement behavior phases.
+
+## 2026-12-05 - JSON schema locked (v1 skeleton)
+- Added JSON save/load skeleton for contexts/mappings/MIDI bindings (`formatVersion` 1).
+- MIDI binding fields stored: deviceName, driverId, deviceId, channel, type, number.
+- Cross-machine fallback noted: match by device name when available; keep binding if unavailable.
+- Build passes.
