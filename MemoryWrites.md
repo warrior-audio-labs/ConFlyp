@@ -61,3 +61,15 @@ Persistent project memory for the agent across sessions. Update this file when d
 - MIDI binding fields stored: deviceName, driverId, deviceId, channel, type, number.
 - Cross-machine fallback noted: match by device name when available; keep binding if unavailable.
 - Build passes.
+
+## 2026-12-05 - Major scope clarification (from user)
+- User clarified terminology: "mapping" = a set of different MIDI controls.
+- New required structure: each context has **4 mappings**.
+- Each mapping must support **up to 4 MIDI controllers** and **up to 92 physical controls**.
+- This is much larger than the current scaffold (which assumed 4 mappings per context but 1 control assignment per mapping and 1 module MIDI device).
+- Needs architecture/UI redesign before implementation (data model, MIDI routing per controller, assignment flow, storage, RackAccess navigation).
+
+## 2026-12-05 - Docs rewritten for clarified structure
+- Rewrote `ConFlyp_Design_Spec.md` and `ConFlyp_Implementation_Plan.md` to match clarified model.
+- Clarified terminology: context = performance slot; mapping = set of MIDI controls; control assignment = one MIDI control -> one VCV target.
+- Current scaffold/build is outdated against this structure and needs rework.

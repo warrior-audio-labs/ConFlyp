@@ -1,125 +1,115 @@
 # ConFlyp Design Spec
 
 ## Summary
-ConFlyp is a separate VCV Rack module for live performance **MIDI context switching**.
+ConFlyp is a separate VCV Rack module (Warrior Audio Labs) for live performance **MIDI context switching**.
 
-It lets one MIDI controller (or controllers) control different sets of VCV Rack parameters depending on the active context. Only one context is active at a time.
+It lets one setup control different sets of VCV Rack parameters depending on the active context. Only one context is active at a time.
 
-Name: **ConFlyp**.  
-Brand: **Warrior Audio Labs**.
+Name: **ConFlyp**.
 
-## Core concept
-- Module has **context slots** (like map23 has mapping slots).
-- Each slot is a **context** (a performance page/bank).
-- Each context contains its own set of MIDI-to-parameter mappings.
-- User assigns mappings to a context, confirms them, then can switch contexts live.
-- Switching context makes that context’s mappings active; other contexts remain stored but inactive.
+## Terms (important)
+- **Context**: a performance slot (like a page/bank). ConFlyp has 16 contexts.
+- **Mapping**: a set of MIDI controls inside a context. Each context has 4 mappings.
+- **Physical control / control assignment**: one MIDI control bound to one VCV target parameter (with settings).
 
-## Confirmed decisions
-- Separate module/plugin (not part of map23).
-- One active context at a time; inactive contexts stored for later recall.
-- Cross-machine compatibility: patch JSON save/load + export/import JSON.
-- RackAccess-first: standard widgets/params/menus, clear names, contiguous grouping, no hidden gestures.
-- MIDI device/channel setup happens first (like map23).
-- Context switch is MIDI-learned (e.g. button) via explicit context-switch mapping.
-- v1 should switch mappings only (no surprise value reset/morph unless added later).
+This avoids confusion with older wording.
 
-## User workflow (v1)
-
-### Setup
-1. Add ConFlyp module.
-2. Select MIDI device in module menu (and channel/filter settings as needed).
-3. Select a context slot.
-
-### Assign mappings to a context
-1. Select context slot (e.g. Context 1).
-2. Open module menu and choose **Assign to context**.
-3. Touch a VCV target control.
-4. Move a MIDI control.
-5. ConFlyp stages that mapping in memory (not saved yet) and auto-advances to the next mapping slot in that context.
-6. Repeat target -> MIDI for up to 4 mappings per context.
-7. Choose **Confirm assignments** to save staged mappings into the selected context.
-8. Choose **Cancel assignments** to discard staged mappings.
-
-This is similar to map23 group learn, but mappings belong to the selected context.
-
-### Name context
-- User can rename the selected context (e.g. “Intro”, “FX”, “Mixer”).
-- Rename uses a standard text/menu interaction (accessible), not hidden gesture.
-
-### Switch contexts live
-1. User maps a MIDI control to context switching (menu action: **Learn context switch** for selected context, or a dedicated context-switch learn flow).
-2. During performance, pressing that MIDI control activates that context.
-3. Status shows active context clearly (e.g. `Active context: 2 - FX`).
-
-### Move between mappings within a context
-- Context menu option to assign MIDI controls (encoder or buttons) to move/select mapping slots within the active context (e.g. next/previous mapping). User can choose either two buttons (prev/next) or an encoder/CC.
-- This lets the user navigate the 4 mappings in a context from the MIDI controller.
-
-## Suggested controls/UI (RackAccess-friendly)
-### Main params
-- `Context` (slot selector)
-- `Active context` (display/select/readout as appropriate)
-- `Status` (readable status param)
-- `Assign to context` (button/menu action equivalent)
-- `Confirm assignments` (button/menu action equivalent)
-- `Cancel assignments` (button/menu action equivalent)
-
-### Context menu actions
-- MIDI setup (device/channel)
-- `Assign to context`
-- `Confirm assignments`
-- `Cancel assignments`
-- `Rename selected context...`
-- `Learn context switch for selected context`
-- `Clear context switch for selected context`
-- `Learn mapping navigation control` (encoder/buttons to move between mappings in a context)
-- `Clear mapping navigation control`
-- `Clear selected context mappings`
-- `Copy selected context`
-- `Paste selected context`
-- `Export contexts/config (JSON)...`
-- `Import contexts/config (JSON)...`
-
-(Exact final names can change, but must stay clear.)
-
-## Context data model (conceptual)
-Each context stores:
-- Context name
-- Enabled flag
-- Context-switch MIDI trigger (type/channel/number/value rule)
-- 4 mappings per context in v1 (each mapping: target param + MIDI controller/device + MIDI message + min/max/slew/etc.)
-- Optional metadata (color not required)
-
-Only mappings in the active context are applied to MIDI input.
-
-## Behavior rules
-- One active context at a time.
-- Context switch is explicit and debounced (avoid accidental double-switch).
-- If a context has no mappings, it can still exist and be switched to.
-- Missing targets are reported but do not crash.
-- Normal MIDI mapping behavior reuses safe patterns from map23 (clear status, no focus traps, standard controls).
-
-## MIDI binding
-- All MIDI-learned assignments are bound to a specific MIDI controller/device as well as channel and message details.
-- This includes: mapping controls, context-switch triggers, and mapping-navigation controls.
-- JSON stores per-binding: `deviceName`, `driverId`, `deviceId` (last-known), `channel`, `type`, `number`.
-- Cross-machine fallback strategy (v1): match by device name when available; if not found, keep binding stored and allow rebind (do not crash). Exact runtime matching rules will be finalized during implementation.
-
-## Cross-machine portability
-- Save all contexts in patch JSON.
-- Export/import JSON menu actions.
-- Versioned JSON format (`conflyp-contexts` or similar, formatVersion 1).
-- Validate/clamp on import; ignore unknown fields.
-
-## Confirmed v1 numbers
+## Confirmed v1 structure
 - **16 contexts**
 - **4 mappings per context**
+- **Up to 4 MIDI controllers per mapping**
+- **Up to 92 physical control assignments per mapping**
 
-## Confirmed v1 decisions
-- Context switch triggers can be learned from **MIDI notes/buttons, CC, and Program Change**.
-- Mapping navigation within a context supports **either/or**: two MIDI buttons (previous/next) or an encoder/CC-style control (user chooses).
-- Each mapping stores map23-style settings: target + MIDI controller/device binding + MIDI message type/channel/number + min/max/slew/enabled.
+## Core behavior
+- One **active context** at a time.
+- Inactive contexts are stored but do not respond to MIDI.
+- Within the active context, the user can select/move between the 4 mappings.
+- A mapping contains up to 92 physical control assignments.
+- Context switching changes which context is active (mappings only; no surprise value reset on entry in v1).
 
-## Open design details to confirm later
-- Whether switching can also send a “default value” on entry (default: no).
+## MIDI binding requirements
+- All MIDI-learned assignments are bound to MIDI controller/device **and** channel/message details.
+- This includes:
+  - physical control assignments
+  - context-switch triggers
+  - next/previous context triggers
+  - mapping-navigation controls
+- Each mapping supports up to 4 MIDI controllers total.
+- Cross-machine portability: store device name plus IDs/channel/type/number in JSON. If a device name is unavailable on another machine, keep the binding stored and allow rebind (no crash).
+
+## User workflow (intended)
+### Setup
+1. Add ConFlyp.
+2. Configure MIDI controllers/devices (up to 4 per mapping, as designed).
+3. Select a context.
+
+### Assign controls in a mapping
+1. Select context and mapping.
+2. Choose **Assign to context/mapping**.
+3. Touch a VCV target control.
+4. Move a physical MIDI control.
+5. ConFlyp stages that control assignment (target + MIDI controller/device + channel/type/number + settings).
+6. Repeat up to 92 controls.
+7. Choose **Confirm assignments** to save staged assignments.
+8. Choose **Cancel assignments** to discard staged assignments.
+
+### Switch contexts live
+- Learn MIDI triggers for specific contexts and/or next/previous context.
+- Trigger types allowed: **Note, CC, Program Change**.
+- Status clearly shows active context (name/number).
+
+### Move between mappings within a context
+- User can assign MIDI controls to move/select mapping slots within the active context.
+- Either/or (user choice): two buttons (previous/next) or encoder/CC selection.
+
+## Control/settings per physical control assignment
+Map23-style fields (per assignment):
+- enabled
+- VCV target (module/param)
+- MIDI controller/device binding
+- MIDI message type
+- MIDI channel
+- MIDI number
+- min
+- max
+- slew
+
+## RackAccess/UI requirements
+- Standard Rack widgets/params/menus only; no hidden gestures.
+- Clear, specific names.
+- Contiguous functional groups in panel layout and RackAccess tab order.
+- Focused/indexed controls for: selected context, active context, selected mapping, selected control slot, status.
+- Status text/Status param feedback for learn/assign/switch/navigation actions.
+- No focus-stealing during learn/capture.
+
+## Context menu actions (planned)
+- MIDI setup (controller/device selections)
+- Assign to mapping
+- Confirm assignments
+- Cancel assignments
+- Learn context switch for selected context
+- Clear context switch for selected context
+- Learn next context trigger
+- Learn previous context trigger
+- Learn mapping navigation controls (prev/next buttons or encoder/CC)
+- Clear mapping navigation controls
+- Clear selected mapping
+- Copy/paste mapping
+- Copy/paste context
+- Export config JSON
+- Import config JSON
+- Rename selected context (accessible method to be decided; JSON export/import fallback is acceptable interim)
+
+## JSON/persistence
+- Save/load all data in patch JSON.
+- Export/import JSON menu actions.
+- Versioned format (`conflyp-config`, formatVersion 1+ as needed).
+- Validate/clamp on import; ignore unknown fields.
+- Must store enough device info for cross-machine rebind.
+
+## Open design decisions (need to confirm before coding this structure)
+- How 4 MIDI controllers are exposed: 4 fixed MIDI input ports/selectors on the module, or 4 device slots in menu.
+- Assignment flow UI: one focused control slot at a time (recommended) vs bulk only.
+- Whether "92 physical controls" means 92 assignments per mapping (recommended interpretation) with one target each.
+- How to show/edit control assignments accessibly (focused slot editor like map23).
+- Whether mapping navigation moves selected mapping, active mapping, or both (needs clear rule).
