@@ -127,8 +127,8 @@ Map23-style fields (per assignment):
 - **Two modes:** Edit mode and Live play mode.
   - In **Edit mode**, mapping navigation changes the **selected mapping for editing** only.
   - In **Live play mode**, mapping navigation changes the **active mapping for performance** only (does not change edit selection).
+- **Mode control:** one panel switch/param labeled Mode (Edit / Live play).
 
 ## Open design decisions (still to confirm before coding this structure)
-- How to switch between Edit mode and Live play mode (module control/menu/MIDI action).
-- Whether controller 1 is the only default active source when one device is present, and how controls from controllers 2-4 are learned/identified.
+- When learning a control, how ConFlyp identifies which of the 4 controllers it came from (auto-detect from selected Controller 1-4 devices recommended).
 
