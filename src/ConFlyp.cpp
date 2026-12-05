@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include <history.hpp>
 #include <osdialog.h>
 #include <algorithm>
 #include <array>
@@ -67,6 +68,17 @@ struct ConFlyp : Module {
 		ASSIGN_PARAM,
 		CONFIRM_PARAM,
 		CANCEL_PARAM,
+		CONTROL_SLOT_PARAM,
+		SLOT_ENABLED_PARAM,
+		SLOT_CONTROLLER_PARAM,
+		SLOT_TYPE_PARAM,
+		SLOT_CHANNEL_PARAM,
+		SLOT_NUMBER_PARAM,
+		SLOT_MIN_PARAM,
+		SLOT_MAX_PARAM,
+		SLOT_SLEW_PARAM,
+		LEARN_SLOT_MIDI_PARAM,
+		CLEAR_SLOT_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId { INPUTS_LEN };
@@ -99,6 +111,13 @@ struct ConFlyp : Module {
 	MidiBinding nextCtxTrig, prevCtxTrig, mapNextTrig, mapPrevTrig, mapEncoderTrig;
 
 	dsp::SchmittTrigger assignTrig, confirmTrig, cancelTrig;
+	dsp::SchmittTrigger learnSlotTrig, clearSlotTrig;
+
+	int lastSelectedContext = -1;
+	int lastSelectedMapping = -1;
+	int lastSelectedSlot = -1;
+	bool learnSlotMidiArmed = false;
+	int64_t lastTriggerFrame = -100000;
 
 	struct ContextParamQuantity : ParamQuantity {
 		std::string getDisplayValueString() override { return string::f("Context %d", (int)std::round(getValue()) + 1); }
@@ -133,6 +152,23 @@ struct ConFlyp : Module {
 		configButton(CONFIRM_PARAM, "Confirm assignments");
 		configButton(CANCEL_PARAM, "Cancel assignments");
 
+		configParam(CONTROL_SLOT_PARAM, 0.f, kSlotsPerMapping - 1, 0.f, "Control slot");
+		paramQuantities[CONTROL_SLOT_PARAM]->snapEnabled = true;
+		configSwitch(SLOT_ENABLED_PARAM, 0.f, 1.f, 1.f, "Slot enabled", {"Off", "On"});
+		configParam(SLOT_CONTROLLER_PARAM, 0.f, kControllers - 1, 0.f, "Slot controller");
+		paramQuantities[SLOT_CONTROLLER_PARAM]->snapEnabled = true;
+		configSwitch(SLOT_TYPE_PARAM, 0.f, MSG_TYPE_LEN - 1, 0.f, "Slot MIDI type", {"CC", "Note", "Pitch Bend", "Program Change"});
+		paramQuantities[SLOT_TYPE_PARAM]->snapEnabled = true;
+		configParam(SLOT_CHANNEL_PARAM, 0.f, 16.f, 0.f, "Slot MIDI channel");
+		paramQuantities[SLOT_CHANNEL_PARAM]->snapEnabled = true;
+		configParam(SLOT_NUMBER_PARAM, 0.f, 127.f, 0.f, "Slot MIDI number");
+		paramQuantities[SLOT_NUMBER_PARAM]->snapEnabled = true;
+		configParam(SLOT_MIN_PARAM, 0.f, 1.f, 0.f, "Slot min", "%", 0.f, 100.f);
+		configParam(SLOT_MAX_PARAM, 0.f, 1.f, 1.f, "Slot max", "%", 0.f, 100.f);
+		configParam(SLOT_SLEW_PARAM, 0.f, 2.f, 0.f, "Slot slew", " ms", 0.f, 1000.f);
+		configButton(LEARN_SLOT_MIDI_PARAM, "Learn slot MIDI");
+		configButton(CLEAR_SLOT_PARAM, "Clear slot");
+
 		for (int c = 0; c < kContexts; c++) {
 			contexts[c].name = string::f("Context %d", c + 1);
 			for (int m = 0; m < kMappingsPerContext; m++)
@@ -144,7 +180,35 @@ struct ConFlyp : Module {
 	int activeContext() { return clamp((int)std::round(params[ACTIVE_CONTEXT_PARAM].getValue()), 0, kContexts-1); }
 	int selectedMapping() { return clamp((int)std::round(params[MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
 	int activeMapping() { return clamp((int)std::round(params[ACTIVE_MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
+	int selectedSlot() { return clamp((int)std::round(params[CONTROL_SLOT_PARAM].getValue()), 0, kSlotsPerMapping-1); }
 	bool isEditMode() { return params[MODE_PARAM].getValue() < 0.5f; }
+
+	MappingSet& currentMappingSet() { return contexts[selectedContext()].mappings[selectedMapping()]; }
+	ControlAssignment& currentSlot() { return currentMappingSet().slots[selectedSlot()]; }
+
+	void syncParamsFromSlot() {
+		ControlAssignment& a = currentSlot();
+		params[SLOT_ENABLED_PARAM].setValue(a.enabled ? 1.f : 0.f);
+		params[SLOT_CONTROLLER_PARAM].setValue((float)clamp(a.midi.controllerIndex, 0, kControllers-1));
+		params[SLOT_TYPE_PARAM].setValue((float)clamp(a.midi.type, 0, MSG_TYPE_LEN-1));
+		params[SLOT_CHANNEL_PARAM].setValue((float)clamp(a.midi.channel, 0, 16));
+		params[SLOT_NUMBER_PARAM].setValue((float)clamp(a.midi.number, 0, 127));
+		params[SLOT_MIN_PARAM].setValue(clamp(a.minValue, 0.f, 1.f));
+		params[SLOT_MAX_PARAM].setValue(clamp(a.maxValue, 0.f, 1.f));
+		params[SLOT_SLEW_PARAM].setValue(clamp(a.slewMs / 1000.f, 0.f, 2.f));
+	}
+
+	void applyParamsToSlot() {
+		ControlAssignment& a = currentSlot();
+		a.enabled = params[SLOT_ENABLED_PARAM].getValue() >= 0.5f;
+		a.midi.controllerIndex = clamp((int)std::round(params[SLOT_CONTROLLER_PARAM].getValue()), 0, kControllers-1);
+		a.midi.type = clamp((int)std::round(params[SLOT_TYPE_PARAM].getValue()), 0, MSG_TYPE_LEN-1);
+		a.midi.channel = clamp((int)std::round(params[SLOT_CHANNEL_PARAM].getValue()), 0, 16);
+		a.midi.number = clamp((int)std::round(params[SLOT_NUMBER_PARAM].getValue()), 0, 127);
+		a.minValue = clamp(params[SLOT_MIN_PARAM].getValue(), 0.f, 1.f);
+		a.maxValue = clamp(params[SLOT_MAX_PARAM].getValue(), 0.f, 1.f);
+		a.slewMs = clamp(params[SLOT_SLEW_PARAM].getValue(), 0.f, 2.f) * 1000.f;
+	}
 
 	void setStatus(const std::string& s) {
 		if (statusText == s) return;
@@ -275,6 +339,8 @@ struct ConFlyp : Module {
 	void startAssign() {
 		if (!isEditMode()) { setStatus("Switch to Edit mode to assign controls."); return; }
 		if (assignState != ASSIGN_IDLE) { setStatus("Assignment already active. Confirm or cancel first."); return; }
+		learnMode = LEARN_NONE;
+		learnSlotMidiArmed = false;
 		staged.clear();
 		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
 		assignNextSlot = findNextFreeSlot(ms, 0);
@@ -296,6 +362,7 @@ struct ConFlyp : Module {
 
 	void confirmAssign() {
 		if (staged.empty()) { setStatus("No staged assignments to confirm."); return; }
+		json_t* oldJ = dataToJson();
 		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
 		for (auto& s : staged) {
 			if (s.slot >= 0 && s.slot < kSlotsPerMapping) ms.slots[s.slot] = s.a;
@@ -304,6 +371,7 @@ struct ConFlyp : Module {
 		staged.clear();
 		assignState = ASSIGN_IDLE;
 		assignCurrentSlot = -1;
+		pushUndo("confirm ConFlyp assignments", oldJ);
 		setStatus(string::f("Saved %d assignment%s to Context %d Mapping %d.", n, n==1?"":"s", selectedContext()+1, selectedMapping()+1));
 	}
 
@@ -377,6 +445,41 @@ struct ConFlyp : Module {
 		setStatus(string::f("Staged slot %d. Touch target for slot %d.", s.slot + 1, assignNextSlot + 1));
 	}
 
+	void clearSelectedMapping() {
+		json_t* oldJ = dataToJson();
+		auto& ms = contexts[selectedContext()].mappings[selectedMapping()];
+		for (int i=0;i<kSlotsPerMapping;i++) ms.slots[i] = ControlAssignment();
+		pushUndo("clear ConFlyp mapping", oldJ);
+		syncParamsFromSlot();
+		setStatus("Selected mapping cleared.");
+	}
+	void clearSelectedContextMappings() {
+		json_t* oldJ = dataToJson();
+		for (int mp=0; mp<kMappingsPerContext; mp++)
+			for (int i=0;i<kSlotsPerMapping;i++) contexts[selectedContext()].mappings[mp].slots[i] = ControlAssignment();
+		pushUndo("clear ConFlyp context mappings", oldJ);
+		syncParamsFromSlot();
+		setStatus("Selected context mappings cleared.");
+	}
+	void copySelectedMapping() { clipboardMapping = contexts[selectedContext()].mappings[selectedMapping()]; hasClipboardMapping = true; setStatus("Mapping copied."); }
+	void pasteSelectedMapping() {
+		if (!hasClipboardMapping) { setStatus("No mapping copied."); return; }
+		json_t* oldJ = dataToJson();
+		contexts[selectedContext()].mappings[selectedMapping()] = clipboardMapping;
+		pushUndo("paste ConFlyp mapping", oldJ);
+		syncParamsFromSlot();
+		setStatus("Mapping pasted.");
+	}
+	void copySelectedContext() { clipboardContext = contexts[selectedContext()]; hasClipboardContext = true; setStatus("Context copied."); }
+	void pasteSelectedContext() {
+		if (!hasClipboardContext) { setStatus("No context copied."); return; }
+		json_t* oldJ = dataToJson();
+		contexts[selectedContext()] = clipboardContext;
+		pushUndo("paste ConFlyp context", oldJ);
+		syncParamsFromSlot();
+		setStatus("Context pasted.");
+	}
+
 	void processLearnMode(const midi::Message& msg, int sourceIndex) {
 		if (!isSupportedLearnMessage(msg)) return;
 		MidiBinding b = bindingFromMessage(msg, sourceIndex);
@@ -400,10 +503,15 @@ struct ConFlyp : Module {
 		if (learnMode != LEARN_NONE) { processLearnMode(msg, sourceIndex); return; }
 		if (assignState == ASSIGN_MIDI) { stageMidi(msg, sourceIndex); return; }
 
-		if (hasNextCtx && bindingMatches(nextCtxTrig, msg, sourceIndex, true)) { nextContext(); return; }
-		if (hasPrevCtx && bindingMatches(prevCtxTrig, msg, sourceIndex, true)) { prevContext(); return; }
-		if (hasMapNext && bindingMatches(mapNextTrig, msg, sourceIndex, true)) { moveMapping(+1); return; }
-		if (hasMapPrev && bindingMatches(mapPrevTrig, msg, sourceIndex, true)) { moveMapping(-1); return; }
+		auto triggerAllowed = [&]() {
+			if (argsFrame - lastTriggerFrame < 2048) return false; // debounce
+			lastTriggerFrame = argsFrame;
+			return true;
+		};
+		if (hasNextCtx && bindingMatches(nextCtxTrig, msg, sourceIndex, true)) { if (triggerAllowed()) nextContext(); return; }
+		if (hasPrevCtx && bindingMatches(prevCtxTrig, msg, sourceIndex, true)) { if (triggerAllowed()) prevContext(); return; }
+		if (hasMapNext && bindingMatches(mapNextTrig, msg, sourceIndex, true)) { if (triggerAllowed()) moveMapping(+1); return; }
+		if (hasMapPrev && bindingMatches(mapPrevTrig, msg, sourceIndex, true)) { if (triggerAllowed()) moveMapping(-1); return; }
 		if (hasMapEncoder && bindingMatches(mapEncoderTrig, msg, sourceIndex, false)) {
 			int v = midiValue(mapEncoderTrig, msg);
 			int idx = clamp((int)std::round((clamp((float)v,0.f,127.f)/127.f) * (kMappingsPerContext-1)), 0, kMappingsPerContext-1);
@@ -411,7 +519,10 @@ struct ConFlyp : Module {
 			return;
 		}
 		for (int c = 0; c < kContexts; c++) {
-			if (contexts[c].hasSwitchTrigger && bindingMatches(contexts[c].switchTrigger, msg, sourceIndex, true)) { setActiveContext(c); return; }
+			if (contexts[c].hasSwitchTrigger && bindingMatches(contexts[c].switchTrigger, msg, sourceIndex, true)) {
+				if (argsFrame - lastTriggerFrame >= 2048) { lastTriggerFrame = argsFrame; setActiveContext(c); }
+				return;
+			}
 		}
 
 		// Only active context/mapping in Live mode? Spec says active mapping for performance in live mode.
@@ -426,6 +537,17 @@ struct ConFlyp : Module {
 			if (!bindingMatches(a.midi, msg, sourceIndex)) continue;
 			applyAssignment(a, midiValue(a.midi, msg));
 		}
+	}
+
+	void pushUndo(const std::string& name, json_t* oldJ) {
+		if (!APP || !APP->history || !oldJ) { if (oldJ) json_decref(oldJ); return; }
+		json_t* newJ = dataToJson();
+		history::ModuleChange* h = new history::ModuleChange;
+		h->moduleId = id;
+		h->name = name;
+		h->oldModuleJ = oldJ;
+		h->newModuleJ = newJ;
+		APP->history->push(h);
 	}
 
 	void exportConfigDialog() {
@@ -446,9 +568,11 @@ struct ConFlyp : Module {
 		if (!path) return false;
 		json_error_t error; json_t* rootJ = json_load_file(path, 0, &error); free(path);
 		if (!rootJ) return false;
+		json_t* oldJ = dataToJson();
 		json_t* dataJ = json_object_get(rootJ, "data");
 		if (dataJ && json_is_object(dataJ)) dataFromJson(dataJ); else dataFromJson(rootJ);
 		json_decref(rootJ);
+		pushUndo("import ConFlyp config", oldJ);
 		setStatus("Config imported.");
 		return true;
 	}
@@ -456,13 +580,46 @@ struct ConFlyp : Module {
 	void process(const ProcessArgs& args) override {
 		argsFrame = args.frame;
 
+		int sc = selectedContext();
+		int sm = selectedMapping();
+		int ss = selectedSlot();
+		if (sc != lastSelectedContext || sm != lastSelectedMapping || ss != lastSelectedSlot) {
+			// apply old selection edits before switching? params are already on UI; apply to current slot index before change.
+			// Simpler: sync on change and don't auto-apply except explicit writeback below.
+			lastSelectedContext = sc; lastSelectedMapping = sm; lastSelectedSlot = ss;
+			syncParamsFromSlot();
+			ControlAssignment& a = currentSlot();
+			setStatus(string::f("Slot %d %s", ss + 1, a.hasTarget ? (a.targetModuleName + ": " + a.targetParamName).c_str() : "(empty)"));
+		} else {
+			// Keep selected slot updated from params (edit mode)
+			applyParamsToSlot();
+		}
+
 		if (assignTrig.process(params[ASSIGN_PARAM].getValue() >= 0.5f)) startAssign();
 		if (confirmTrig.process(params[CONFIRM_PARAM].getValue() >= 0.5f)) confirmAssign();
 		if (cancelTrig.process(params[CANCEL_PARAM].getValue() >= 0.5f)) cancelAssign();
+		if (learnSlotTrig.process(params[LEARN_SLOT_MIDI_PARAM].getValue() >= 0.5f)) {
+			learnSlotMidiArmed = true;
+			setStatus(string::f("Learning MIDI for slot %d. Move a control.", selectedSlot() + 1));
+		}
+		if (clearSlotTrig.process(params[CLEAR_SLOT_PARAM].getValue() >= 0.5f)) {
+			currentSlot() = ControlAssignment();
+			syncParamsFromSlot();
+			setStatus(string::f("Slot %d cleared.", selectedSlot() + 1));
+		}
 
 		for (int i = 0; i < kControllers; i++) {
 			midi::Message msg;
 			while (controllerInputs[i].tryPop(&msg, argsFrame)) {
+				if (learnSlotMidiArmed && isSupportedLearnMessage(msg)) {
+					ControlAssignment& a = currentSlot();
+					a.midi = bindingFromMessage(msg, i);
+					a.enabled = true;
+					learnSlotMidiArmed = false;
+					syncParamsFromSlot();
+					setStatus(string::f("Slot %d MIDI learned (Controller %d).", selectedSlot() + 1, i + 1));
+					continue;
+				}
 				processMidi(msg, i);
 			}
 		}
@@ -679,6 +836,19 @@ struct ConFlypWidget : ModuleWidget {
 		addParam(createParamCentered<VCVButton>(Vec(x + 20.f, 85.f), module, ConFlyp::ASSIGN_PARAM));
 		addParam(createParamCentered<VCVButton>(Vec(x + 60.f, 85.f), module, ConFlyp::CONFIRM_PARAM));
 		addParam(createParamCentered<VCVButton>(Vec(x + 100.f, 85.f), module, ConFlyp::CANCEL_PARAM));
+
+		// Focused control-slot editor (auto-assign places slots; this allows review/edit)
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 120.f), module, ConFlyp::CONTROL_SLOT_PARAM));
+		addParam(createParamCentered<CKSS>(Vec(x + 28.f, 120.f), module, ConFlyp::SLOT_ENABLED_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 120.f), module, ConFlyp::SLOT_CONTROLLER_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 120.f), module, ConFlyp::SLOT_TYPE_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 120.f), module, ConFlyp::SLOT_CHANNEL_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 140.f, 120.f), module, ConFlyp::SLOT_NUMBER_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 150.f), module, ConFlyp::SLOT_MIN_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 150.f), module, ConFlyp::SLOT_MAX_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 150.f), module, ConFlyp::SLOT_SLEW_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 84.f, 150.f), module, ConFlyp::LEARN_SLOT_MIDI_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 112.f, 150.f), module, ConFlyp::CLEAR_SLOT_PARAM));
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -699,6 +869,45 @@ struct ConFlypWidget : ModuleWidget {
 			int used = 0; for (int i=0;i<kSlotsPerMapping;i++) if (ms.slots[i].hasTarget) used++;
 			m->setStatus(string::f("Context %d Mapping %d: %d/%d slots used.", m->selectedContext()+1, m->selectedMapping()+1, used, kSlotsPerMapping));
 		}));
+
+		struct ContextNameField : ui::TextField {
+			ConFlyp* module = nullptr;
+			void step() override {
+				ui::TextField::step();
+				if (!module) return;
+				// keep text in sync if empty
+			}
+			void onSelectKey(const event::SelectKey& e) override {
+				if (e.action == GLFW_PRESS && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
+					if (module) {
+						std::string n = text;
+						if (!n.empty()) {
+							json_t* oldJ = module->dataToJson();
+							module->contexts[module->selectedContext()].name = n;
+							module->pushUndo("rename ConFlyp context", oldJ);
+							module->setStatus(string::f("Context renamed to %s.", n.c_str()));
+						}
+					}
+					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
+					if (overlay) overlay->requestDelete();
+					e.consume(this);
+					return;
+				}
+				if (e.key == GLFW_KEY_ESCAPE) {
+					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
+					if (overlay) overlay->requestDelete();
+					e.consume(this);
+					return;
+				}
+				ui::TextField::onSelectKey(e);
+			}
+		};
+		menu->addChild(createMenuLabel("Rename selected context (type then Enter):"));
+		ContextNameField* nameField = new ContextNameField;
+		nameField->box.size.x = 220.f;
+		nameField->module = m;
+		nameField->text = m->contexts[m->selectedContext()].name;
+		menu->addChild(nameField);
 		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssign(); }));
 		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssign(); }));
 
@@ -713,36 +922,12 @@ struct ConFlypWidget : ModuleWidget {
 		menu->addChild(createMenuItem("Clear context/navigation triggers", "", [=]() { m->hasNextCtx=m->hasPrevCtx=m->hasMapNext=m->hasMapPrev=m->hasMapEncoder=false; m->nextCtxTrig=m->prevCtxTrig=m->mapNextTrig=m->mapPrevTrig=m->mapEncoderTrig=MidiBinding(); m->setStatus("Navigation triggers cleared."); }));
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Clear selected mapping assignments", "", [=]() {
-			auto& ms = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
-			for (int i=0;i<kSlotsPerMapping;i++) ms.slots[i] = ControlAssignment();
-			m->setStatus("Selected mapping cleared.");
-		}));
-		menu->addChild(createMenuItem("Clear all mappings in selected context", "", [=]() {
-			for (int mp=0; mp<kMappingsPerContext; mp++)
-				for (int i=0;i<kSlotsPerMapping;i++) m->contexts[m->selectedContext()].mappings[mp].slots[i] = ControlAssignment();
-			m->setStatus("Selected context mappings cleared.");
-		}));
-		menu->addChild(createMenuItem("Copy selected mapping", "", [=]() {
-			m->clipboardMapping = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
-			m->hasClipboardMapping = true;
-			m->setStatus("Mapping copied.");
-		}));
-		menu->addChild(createMenuItem("Paste to selected mapping", "", [=]() {
-			if (!m->hasClipboardMapping) { m->setStatus("No mapping copied."); return; }
-			m->contexts[m->selectedContext()].mappings[m->selectedMapping()] = m->clipboardMapping;
-			m->setStatus("Mapping pasted.");
-		}));
-		menu->addChild(createMenuItem("Copy selected context", "", [=]() {
-			m->clipboardContext = m->contexts[m->selectedContext()];
-			m->hasClipboardContext = true;
-			m->setStatus("Context copied.");
-		}));
-		menu->addChild(createMenuItem("Paste to selected context", "", [=]() {
-			if (!m->hasClipboardContext) { m->setStatus("No context copied."); return; }
-			m->contexts[m->selectedContext()] = m->clipboardContext;
-			m->setStatus("Context pasted.");
-		}));
+		menu->addChild(createMenuItem("Clear selected mapping assignments", "", [=]() { m->clearSelectedMapping(); }));
+		menu->addChild(createMenuItem("Clear all mappings in selected context", "", [=]() { m->clearSelectedContextMappings(); }));
+		menu->addChild(createMenuItem("Copy selected mapping", "", [=]() { m->copySelectedMapping(); }));
+		menu->addChild(createMenuItem("Paste to selected mapping", "", [=]() { m->pasteSelectedMapping(); }));
+		menu->addChild(createMenuItem("Copy selected context", "", [=]() { m->copySelectedContext(); }));
+		menu->addChild(createMenuItem("Paste to selected context", "", [=]() { m->pasteSelectedContext(); }));
 		menu->addChild(createMenuItem("Export config JSON...", "", [=]() { m->exportConfigDialog(); }));
 		menu->addChild(createMenuItem("Import config JSON...", "", [=]() { m->importConfigDialog(); }));
 	}
