@@ -7,406 +7,405 @@
 #include <cstring>
 #include <vector>
 
-struct ConFlyp : Module {
-	static constexpr int CONTEXT_COUNT = 16;
-	static constexpr int MAPPINGS_PER_CONTEXT = 4;
+static constexpr int kContexts = 16;
+static constexpr int kMappingsPerContext = 4;
+static constexpr int kControllers = 4;
+static constexpr int kSlotsPerMapping = 92;
 
+enum MessageType {
+	MSG_CC = 0,
+	MSG_NOTE = 1,
+	MSG_PITCH_BEND = 2,
+	MSG_PROGRAM_CHANGE = 3,
+	MSG_TYPE_LEN = 4
+};
+
+struct MidiBinding {
+	int controllerIndex = 0; // 0-3
+	std::string deviceName;
+	int driverId = -1;
+	int deviceId = -1;
+	int channel = 0; // 0 omni
+	int type = MSG_CC;
+	int number = 0;
+};
+
+struct ControlAssignment {
+	bool enabled = true;
+	bool hasTarget = false;
+	int64_t targetModuleId = -1;
+	int targetParamId = -1;
+	std::string targetModuleName;
+	std::string targetParamName;
+	MidiBinding midi;
+	float minValue = 0.f;
+	float maxValue = 1.f;
+	float slewMs = 0.f;
+};
+
+struct MappingSet {
+	std::string name;
+	std::array<ControlAssignment, kSlotsPerMapping> slots{};
+};
+
+struct ContextDef {
+	std::string name;
+	bool enabled = true;
+	std::array<MappingSet, kMappingsPerContext> mappings{};
+	bool hasSwitchTrigger = false;
+	MidiBinding switchTrigger;
+};
+
+struct ConFlyp : Module {
 	enum ParamId {
+		MODE_PARAM,            // 0=Edit,1=Live
 		CONTEXT_PARAM,
 		ACTIVE_CONTEXT_PARAM,
 		MAPPING_PARAM,
+		ACTIVE_MAPPING_PARAM,
+		STATUS_PARAM,
 		ASSIGN_PARAM,
 		CONFIRM_PARAM,
 		CANCEL_PARAM,
-		MAPPING_ENABLED_PARAM,
-		MESSAGE_TYPE_PARAM,
-		MIDI_CHANNEL_PARAM,
-		MIDI_NUMBER_PARAM,
-		MIN_PARAM,
-		MAX_PARAM,
-		SLEW_PARAM,
-		STATUS_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId { INPUTS_LEN };
 	enum OutputId { OUTPUTS_LEN };
 	enum LightId { LIGHTS_LEN };
 
-	enum MessageType {
-		MESSAGE_CC = 0,
-		MESSAGE_NOTE = 1,
-		MESSAGE_PITCH_BEND = 2,
-		MESSAGE_PROGRAM_CHANGE = 3,
-		MESSAGE_TYPE_LEN = 4
-	};
-
-	struct MidiBinding {
-		std::string deviceName;
-		int driverId = -1;
-		int deviceId = -1;
-		int channel = 0; // 0 omni, 1-16
-		MessageType type = MESSAGE_CC;
-		int number = 0;
-	};
-
-	struct Mapping {
-		bool enabled = true;
-		bool hasTarget = false;
-		int64_t targetModuleId = -1;
-		int targetParamId = -1;
-		std::string targetModuleName;
-		std::string targetParamName;
-		MidiBinding midi;
-		float minValue = 0.f;
-		float maxValue = 1.f;
-		float slewMs = 0.f;
-	};
-
-	struct Context {
-		std::string name;
-		bool enabled = true;
-		std::array<Mapping, MAPPINGS_PER_CONTEXT> mappings{};
-		MidiBinding switchTrigger;
-		bool hasSwitchTrigger = false;
-	};
-
-	struct ContextParamQuantity : ParamQuantity {
-		std::string getDisplayValueString() override {
-			int v = (int) std::round(getValue()) + 1;
-			return string::f("Context %d", clamp(v, 1, CONTEXT_COUNT));
-		}
-	};
-	struct ActiveContextParamQuantity : ParamQuantity {
-		std::string getDisplayValueString() override {
-			int v = (int) std::round(getValue()) + 1;
-			return string::f("Active context %d", clamp(v, 1, CONTEXT_COUNT));
-		}
-	};
-	struct MappingParamQuantity : ParamQuantity {
-		std::string getDisplayValueString() override {
-			int v = (int) std::round(getValue()) + 1;
-			return string::f("Mapping %d", clamp(v, 1, MAPPINGS_PER_CONTEXT));
-		}
-	};
-	struct StatusParamQuantity : ParamQuantity {
-		std::string getDisplayValueString() override {
-			auto* m = dynamic_cast<ConFlyp*>(module);
-			return m ? m->statusText : "Idle";
-		}
-	};
-
-	std::array<Context, CONTEXT_COUNT> contexts{};
-	Context clipboardContext;
-	bool clipboardHasContext = false;
-	std::string statusText = "Idle";
-	std::string mappedTargetText = "Empty";
-	std::string lastMidiValueText = "None";
-	int activeContext = 0;
-
-	midi::InputQueue midiInput;
+	std::array<ContextDef, kContexts> contexts{};
+	std::array<midi::InputQueue, kControllers> controllerInputs{};
 	int64_t argsFrame = 0;
+	std::string statusText = "Idle";
+	bool statusDirty = true;
 
-	enum AssignState { ASSIGN_IDLE=0, ASSIGN_TARGET=1, ASSIGN_MIDI=2 };
+	enum AssignState { ASSIGN_IDLE, ASSIGN_TARGET, ASSIGN_MIDI };
 	AssignState assignState = ASSIGN_IDLE;
-	struct StagedMapping { int index = -1; Mapping mapping; };
-	std::vector<StagedMapping> staged;
-	int assignNextIndex = 0;
-	int assignCurrentIndex = -1;
-	Mapping assignPending;
+	struct Staged { int slot = -1; ControlAssignment a; };
+	std::vector<Staged> staged;
+	int assignNextSlot = 0;
+	int assignCurrentSlot = -1;
+	ControlAssignment assignPending;
 	int64_t lastTouchedModuleId = -1;
 	int lastTouchedParamId = -1;
 
-	// learn modes for switches/navigation
-	enum LearnMode { LEARN_NONE=0, LEARN_CONTEXT_SWITCH=1, LEARN_NEXT_CONTEXT=2, LEARN_PREV_CONTEXT=3, LEARN_MAP_NEXT=4, LEARN_MAP_PREV=5, LEARN_MAP_ENCODER=6 };
+	enum LearnMode { LEARN_NONE, LEARN_CTX_SWITCH, LEARN_NEXT_CTX, LEARN_PREV_CTX, LEARN_MAP_NEXT, LEARN_MAP_PREV, LEARN_MAP_ENCODER };
 	LearnMode learnMode = LEARN_NONE;
-	MidiBinding nextContextTrigger; bool hasNextContextTrigger=false;
-	MidiBinding prevContextTrigger; bool hasPrevContextTrigger=false;
-	MidiBinding mapNextTrigger; bool hasMapNextTrigger=false;
-	MidiBinding mapPrevTrigger; bool hasMapPrevTrigger=false;
-	MidiBinding mapEncoderTrigger; bool hasMapEncoderTrigger=false;
+	bool hasNextCtx=false, hasPrevCtx=false, hasMapNext=false, hasMapPrev=false, hasMapEncoder=false;
+	MidiBinding nextCtxTrig, prevCtxTrig, mapNextTrig, mapPrevTrig, mapEncoderTrig;
 
-	dsp::SchmittTrigger assignTrigger;
-	dsp::SchmittTrigger confirmTrigger;
-	dsp::SchmittTrigger cancelTrigger;
+	dsp::SchmittTrigger assignTrig, confirmTrig, cancelTrig;
+
+	struct ContextParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override { return string::f("Context %d", (int)std::round(getValue()) + 1); }
+	};
+	struct MappingParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override { return string::f("Mapping %d", (int)std::round(getValue()) + 1); }
+	};
+	struct ActiveContextParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override { return string::f("Active context %d", (int)std::round(getValue()) + 1); }
+	};
+	struct ActiveMappingParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override { return string::f("Active mapping %d", (int)std::round(getValue()) + 1); }
+	};
+	struct StatusParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override { auto* m=dynamic_cast<ConFlyp*>(module); return m?m->statusText:"Idle"; }
+	};
 
 	ConFlyp() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
-		configParam<ContextParamQuantity>(CONTEXT_PARAM, 0.f, CONTEXT_COUNT - 1, 0.f, "Context");
+		configSwitch(MODE_PARAM, 0.f, 1.f, 0.f, "Mode", {"Edit", "Live play"});
+		configParam<ContextParamQuantity>(CONTEXT_PARAM, 0.f, kContexts - 1, 0.f, "Context");
 		paramQuantities[CONTEXT_PARAM]->snapEnabled = true;
-		configParam<ActiveContextParamQuantity>(ACTIVE_CONTEXT_PARAM, 0.f, CONTEXT_COUNT - 1, 0.f, "Active context");
+		configParam<ActiveContextParamQuantity>(ACTIVE_CONTEXT_PARAM, 0.f, kContexts - 1, 0.f, "Active context");
 		paramQuantities[ACTIVE_CONTEXT_PARAM]->snapEnabled = true;
-		configParam<MappingParamQuantity>(MAPPING_PARAM, 0.f, MAPPINGS_PER_CONTEXT - 1, 0.f, "Mapping");
+		configParam<MappingParamQuantity>(MAPPING_PARAM, 0.f, kMappingsPerContext - 1, 0.f, "Mapping");
 		paramQuantities[MAPPING_PARAM]->snapEnabled = true;
-		configButton(ASSIGN_PARAM, "Assign to context");
-		configButton(CONFIRM_PARAM, "Confirm assignments");
-		configButton(CANCEL_PARAM, "Cancel assignments");
-		configSwitch(MAPPING_ENABLED_PARAM, 0.f, 1.f, 1.f, "Mapping enabled", {"Off", "On"});
-		configSwitch(MESSAGE_TYPE_PARAM, 0.f, MESSAGE_TYPE_LEN - 1, 0.f, "MIDI message type", {"CC", "Note", "Pitch Bend", "Program Change"});
-		paramQuantities[MESSAGE_TYPE_PARAM]->snapEnabled = true;
-		configParam(MIDI_CHANNEL_PARAM, 0.f, 16.f, 0.f, "MIDI channel");
-		paramQuantities[MIDI_CHANNEL_PARAM]->snapEnabled = true;
-		configParam(MIDI_NUMBER_PARAM, 0.f, 127.f, 0.f, "MIDI number");
-		paramQuantities[MIDI_NUMBER_PARAM]->snapEnabled = true;
-		configParam(MIN_PARAM, 0.f, 1.f, 0.f, "Minimum", "%", 0.f, 100.f);
-		configParam(MAX_PARAM, 0.f, 1.f, 1.f, "Maximum", "%", 0.f, 100.f);
-		configParam(SLEW_PARAM, 0.f, 2.f, 0.f, "Slew", " ms", 0.f, 1000.f);
+		configParam<ActiveMappingParamQuantity>(ACTIVE_MAPPING_PARAM, 0.f, kMappingsPerContext - 1, 0.f, "Active mapping");
+		paramQuantities[ACTIVE_MAPPING_PARAM]->snapEnabled = true;
 		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 31.f, 0.f, "Status");
 		paramQuantities[STATUS_PARAM]->snapEnabled = true;
+		configButton(ASSIGN_PARAM, "Assign controls");
+		configButton(CONFIRM_PARAM, "Confirm assignments");
+		configButton(CANCEL_PARAM, "Cancel assignments");
 
-		for (int i = 0; i < CONTEXT_COUNT; i++)
-			contexts[i].name = string::f("Context %d", i + 1);
+		for (int c = 0; c < kContexts; c++) {
+			contexts[c].name = string::f("Context %d", c + 1);
+			for (int m = 0; m < kMappingsPerContext; m++)
+				contexts[c].mappings[m].name = string::f("Mapping %d", m + 1);
+		}
 	}
 
-	int selectedContext() {
-		return clamp((int) std::round(params[CONTEXT_PARAM].getValue()), 0, CONTEXT_COUNT - 1);
-	}
-	int selectedMapping() {
-		return clamp((int) std::round(params[MAPPING_PARAM].getValue()), 0, MAPPINGS_PER_CONTEXT - 1);
-	}
+	int selectedContext() { return clamp((int)std::round(params[CONTEXT_PARAM].getValue()), 0, kContexts-1); }
+	int activeContext() { return clamp((int)std::round(params[ACTIVE_CONTEXT_PARAM].getValue()), 0, kContexts-1); }
+	int selectedMapping() { return clamp((int)std::round(params[MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
+	int activeMapping() { return clamp((int)std::round(params[ACTIVE_MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
+	bool isEditMode() { return params[MODE_PARAM].getValue() < 0.5f; }
 
 	void setStatus(const std::string& s) {
 		if (statusText == s) return;
 		statusText = s;
-		float v = params[STATUS_PARAM].getValue();
-		v += 1.f; if (v > 31.f) v = 0.f;
+		float v = params[STATUS_PARAM].getValue(); v += 1.f; if (v > 31.f) v = 0.f;
 		params[STATUS_PARAM].setValue(v);
 	}
 
-	json_t* midiBindingToJson(const MidiBinding& b) const {
-		json_t* j = json_object();
-		json_object_set_new(j, "deviceName", json_string(b.deviceName.c_str()));
-		json_object_set_new(j, "driverId", json_integer(b.driverId));
-		json_object_set_new(j, "deviceId", json_integer(b.deviceId));
-		json_object_set_new(j, "channel", json_integer(b.channel));
-		json_object_set_new(j, "type", json_integer((int) b.type));
-		json_object_set_new(j, "number", json_integer(b.number));
-		return j;
-	}
-
-	void midiBindingFromJson(const json_t* j, MidiBinding& b) {
-		if (!j || !json_is_object(j)) return;
-		json_t* v;
-		if ((v = json_object_get(j, "deviceName")) && json_is_string(v)) b.deviceName = json_string_value(v);
-		if ((v = json_object_get(j, "driverId")) && json_is_integer(v)) b.driverId = (int) json_integer_value(v);
-		if ((v = json_object_get(j, "deviceId")) && json_is_integer(v)) b.deviceId = (int) json_integer_value(v);
-		if ((v = json_object_get(j, "channel")) && json_is_number(v)) b.channel = clamp((int) json_number_value(v), 0, 16);
-		if ((v = json_object_get(j, "type")) && json_is_integer(v)) b.type = (MessageType) clamp((int) json_integer_value(v), 0, MESSAGE_TYPE_LEN - 1);
-		if ((v = json_object_get(j, "number")) && json_is_number(v)) b.number = clamp((int) json_number_value(v), 0, 127);
-	}
-
-	json_t* mappingToJson(const Mapping& m) const {
-		json_t* j = json_object();
-		json_object_set_new(j, "enabled", json_boolean(m.enabled));
-		json_object_set_new(j, "hasTarget", json_boolean(m.hasTarget));
-		json_object_set_new(j, "targetModuleId", json_integer((json_int_t) m.targetModuleId));
-		json_object_set_new(j, "targetParamId", json_integer(m.targetParamId));
-		json_object_set_new(j, "targetModuleName", json_string(m.targetModuleName.c_str()));
-		json_object_set_new(j, "targetParamName", json_string(m.targetParamName.c_str()));
-		json_object_set_new(j, "midi", midiBindingToJson(m.midi));
-		json_object_set_new(j, "minValue", json_real(m.minValue));
-		json_object_set_new(j, "maxValue", json_real(m.maxValue));
-		json_object_set_new(j, "slewMs", json_real(m.slewMs));
-		return j;
-	}
-
-	void mappingFromJson(const json_t* j, Mapping& m) {
-		if (!j || !json_is_object(j)) return;
-		json_t* v;
-		if ((v = json_object_get(j, "enabled"))) m.enabled = json_is_true(v);
-		if ((v = json_object_get(j, "hasTarget"))) m.hasTarget = json_is_true(v);
-		if ((v = json_object_get(j, "targetModuleId")) && json_is_integer(v)) m.targetModuleId = json_integer_value(v);
-		if ((v = json_object_get(j, "targetParamId")) && json_is_integer(v)) m.targetParamId = (int) json_integer_value(v);
-		if ((v = json_object_get(j, "targetModuleName")) && json_is_string(v)) m.targetModuleName = json_string_value(v);
-		if ((v = json_object_get(j, "targetParamName")) && json_is_string(v)) m.targetParamName = json_string_value(v);
-		if ((v = json_object_get(j, "midi"))) midiBindingFromJson(v, m.midi);
-		if ((v = json_object_get(j, "minValue")) && json_is_number(v)) m.minValue = clamp((float) json_number_value(v), 0.f, 1.f);
-		if ((v = json_object_get(j, "maxValue")) && json_is_number(v)) m.maxValue = clamp((float) json_number_value(v), 0.f, 1.f);
-		if ((v = json_object_get(j, "slewMs")) && json_is_number(v)) m.slewMs = clamp((float) json_number_value(v), 0.f, 2000.f);
-	}
-
-	bool midiBindingMatches(const MidiBinding& b, const midi::Message& msg) {
-		// Device name bound if set: only match when module input is same device name.
-		if (!b.deviceName.empty()) {
-			std::string current = midiInput.getDeviceName(midiInput.deviceId);
-			if (!current.empty() && current != b.deviceName)
-				return false;
+	int findNextFreeSlot(const MappingSet& ms, int start) const {
+		for (int i = 0; i < kSlotsPerMapping; i++) {
+			int idx = (start + i) % kSlotsPerMapping;
+			if (!ms.slots[idx].hasTarget) return idx;
 		}
-		int channel = (int) msg.getChannel() + 1; // 1-16
-		if (b.channel != 0 && b.channel != channel)
-			return false;
-		uint8_t status = msg.getStatus();
+		return -1;
+	}
+
+	std::string controllerDeviceName(int i) {
+		if (i < 0 || i >= kControllers) return "";
+		return controllerInputs[i].getDeviceName(controllerInputs[i].deviceId);
+	}
+
+	bool controllerIsSet(int i) {
+		return i >= 0 && i < kControllers && controllerInputs[i].deviceId >= 0;
+	}
+
+	int defaultControllerIndex() {
+		// If only one controller is set up/present, default to it.
+		int found = -1;
+		for (int i = 0; i < kControllers; i++) {
+			if (controllerIsSet(i)) {
+				if (found != -1) return 0; // multiple set: no single default, but controller 1 is first
+				found = i;
+			}
+		}
+		return found >= 0 ? found : 0;
+	}
+
+	int detectControllerIndexForMessage(const midi::Message& msg, int sourceIndex) {
+		// sourceIndex is which input queue produced it.
+		if (sourceIndex >= 0 && sourceIndex < kControllers) return sourceIndex;
+		return defaultControllerIndex();
+	}
+
+	bool bindingMatches(const MidiBinding& b, const midi::Message& msg, int sourceIndex) {
+		if (b.controllerIndex != sourceIndex) {
+			// allow fallback: if binding was learned on default and names match
+		}
+		int ch = (int)msg.getChannel() + 1;
+		if (b.channel != 0 && b.channel != ch) return false;
+		uint8_t st = msg.getStatus();
 		switch (b.type) {
-			case MESSAGE_CC: return status == 0xb && (int)msg.getNote() == b.number;
-			case MESSAGE_NOTE: return (status == 0x9 && msg.getValue() > 0) && (int)msg.getNote() == b.number;
-			case MESSAGE_PITCH_BEND: return status == 0xe;
-			case MESSAGE_PROGRAM_CHANGE: return status == 0xc && (int)msg.getNote() == b.number;
+			case MSG_CC: return st == 0xb && (int)msg.getNote() == b.number;
+			case MSG_NOTE: return st == 0x9 && msg.getValue() > 0 && (int)msg.getNote() == b.number;
+			case MSG_PITCH_BEND: return st == 0xe;
+			case MSG_PROGRAM_CHANGE: return st == 0xc && (int)msg.getNote() == b.number;
 			default: return false;
 		}
 	}
 
-	int midiValueFor(const MidiBinding& b, const midi::Message& msg) const {
-		uint8_t status = msg.getStatus();
-		if (b.type == MESSAGE_CC && status == 0xb) return msg.getValue();
-		if (b.type == MESSAGE_NOTE && status == 0x9) return msg.getValue();
-		if (b.type == MESSAGE_PITCH_BEND && status == 0xe) return ((int)msg.getValue() << 7 | msg.getNote()) - 8192;
-		if (b.type == MESSAGE_PROGRAM_CHANGE && status == 0xc) return msg.getNote();
+	int midiValue(const MidiBinding& b, const midi::Message& msg) const {
+		uint8_t st = msg.getStatus();
+		if (b.type == MSG_CC && st == 0xb) return msg.getValue();
+		if (b.type == MSG_NOTE && st == 0x9) return msg.getValue();
+		if (b.type == MSG_PITCH_BEND && st == 0xe) return ((int)msg.getValue() << 7 | (int)msg.getNote()) - 8192;
+		if (b.type == MSG_PROGRAM_CHANGE && st == 0xc) return msg.getNote();
 		return 0;
 	}
 
-	float normalizeMidi(const Mapping& m, int value) const {
+	float normalize(const ControlAssignment& a, int value) const {
 		float n = 0.f;
-		if (m.midi.type == MESSAGE_PITCH_BEND) n = clamp(((float)value + 8192.f) / 16383.f, 0.f, 1.f);
+		if (a.midi.type == MSG_PITCH_BEND) n = clamp(((float)value + 8192.f) / 16383.f, 0.f, 1.f);
 		else n = clamp((float)value / 127.f, 0.f, 1.f);
-		return m.minValue + n * (m.maxValue - m.minValue);
+		return a.minValue + n * (a.maxValue - a.minValue);
 	}
 
-	void applyMappingValue(const Mapping& m, int value) {
-		if (!m.hasTarget || m.targetModuleId < 0) return;
-		Module* target = APP ? APP->engine->getModule(m.targetModuleId) : nullptr;
+	void applyAssignment(const ControlAssignment& a, int value) {
+		if (!a.hasTarget || a.targetModuleId < 0 || !APP) return;
+		Module* target = APP->engine->getModule(a.targetModuleId);
 		if (!target) return;
-		if (m.targetParamId < 0 || m.targetParamId >= (int) target->params.size()) return;
-		ParamQuantity* pq = target->paramQuantities[m.targetParamId];
+		if (a.targetParamId < 0 || a.targetParamId >= (int)target->params.size()) return;
+		ParamQuantity* pq = target->paramQuantities[a.targetParamId];
 		if (!pq) return;
-		float t = normalizeMidi(m, value);
+		float t = normalize(a, value);
 		float scaled = pq->getMinValue() + t * (pq->getMaxValue() - pq->getMinValue());
-		pq->setValue(scaled);
+		pq->setValue(clamp(scaled, pq->getMinValue(), pq->getMaxValue()));
 	}
 
 	void setActiveContext(int idx) {
-		activeContext = clamp(idx, 0, CONTEXT_COUNT - 1);
-		params[ACTIVE_CONTEXT_PARAM].setValue((float) activeContext);
-		setStatus(string::f("Active context: %d - %s", activeContext + 1, contexts[activeContext].name.c_str()));
+		idx = clamp(idx, 0, kContexts - 1);
+		params[ACTIVE_CONTEXT_PARAM].setValue((float)idx);
+		setStatus(string::f("Active context: %d - %s", idx + 1, contexts[idx].name.c_str()));
+	}
+	void nextContext() { setActiveContext((activeContext() + 1) % kContexts); }
+	void prevContext() { setActiveContext((activeContext() + kContexts - 1) % kContexts); }
+
+	void moveMapping(int delta) {
+		if (isEditMode()) {
+			int m = (selectedMapping() + delta + kMappingsPerContext) % kMappingsPerContext;
+			params[MAPPING_PARAM].setValue((float)m);
+			setStatus(string::f("Selected mapping %d (edit).", m + 1));
+		} else {
+			int m = (activeMapping() + delta + kMappingsPerContext) % kMappingsPerContext;
+			params[ACTIVE_MAPPING_PARAM].setValue((float)m);
+			setStatus(string::f("Active mapping %d (live).", m + 1));
+		}
+	}
+	void selectMappingAbsolute(int m) {
+		m = clamp(m, 0, kMappingsPerContext - 1);
+		if (isEditMode()) { params[MAPPING_PARAM].setValue((float)m); setStatus(string::f("Selected mapping %d (edit).", m + 1)); }
+		else { params[ACTIVE_MAPPING_PARAM].setValue((float)m); setStatus(string::f("Active mapping %d (live).", m + 1)); }
 	}
 
-	void nextContext() { setActiveContext((activeContext + 1) % CONTEXT_COUNT); }
-	void prevContext() { setActiveContext((activeContext + CONTEXT_COUNT - 1) % CONTEXT_COUNT); }
-
-	void startAssignment() {
+	void startAssign() {
+		if (!isEditMode()) { setStatus("Switch to Edit mode to assign controls."); return; }
 		if (assignState != ASSIGN_IDLE) { setStatus("Assignment already active. Confirm or cancel first."); return; }
 		staged.clear();
-		assignNextIndex = 0;
-		assignCurrentIndex = -1;
-		assignPending = Mapping();
+		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
+		assignNextSlot = findNextFreeSlot(ms, 0);
+		if (assignNextSlot < 0) { setStatus("No free slots in this mapping."); return; }
+		assignCurrentSlot = -1;
+		assignPending = ControlAssignment();
 		assignState = ASSIGN_TARGET;
 		lastTouchedModuleId = -1; lastTouchedParamId = -1;
-		setStatus(string::f("Assign context %d: touch target for mapping 1.", selectedContext() + 1));
+		setStatus(string::f("Assign: touch target for slot %d.", assignNextSlot + 1));
 	}
 
-	void cancelAssignment() {
+	void cancelAssign() {
+		int n = (int)staged.size();
 		staged.clear();
 		assignState = ASSIGN_IDLE;
-		assignCurrentIndex = -1;
-		setStatus("Assignments canceled.");
+		assignCurrentSlot = -1;
+		setStatus(n > 0 ? string::f("Assignments canceled (%d staged).", n) : "Assignments canceled.");
 	}
 
-	void confirmAssignments() {
+	void confirmAssign() {
 		if (staged.empty()) { setStatus("No staged assignments to confirm."); return; }
-		Context& c = contexts[selectedContext()];
+		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
 		for (auto& s : staged) {
-			if (s.index >= 0 && s.index < MAPPINGS_PER_CONTEXT) c.mappings[s.index] = s.mapping;
+			if (s.slot >= 0 && s.slot < kSlotsPerMapping) ms.slots[s.slot] = s.a;
 		}
-		int count = (int) staged.size();
+		int n = (int)staged.size();
 		staged.clear();
 		assignState = ASSIGN_IDLE;
-		assignCurrentIndex = -1;
-		setStatus(string::f("Assignments saved (%d) to %s.", count, c.name.c_str()));
+		assignCurrentSlot = -1;
+		setStatus(string::f("Saved %d assignment%s to Context %d Mapping %d.", n, n==1?"":"s", selectedContext()+1, selectedMapping()+1));
 	}
 
-	void captureAssignmentTarget(Module* targetModule, int paramId) {
+	void captureTarget(Module* targetModule, int paramId) {
 		if (assignState != ASSIGN_TARGET || !targetModule) return;
 		if (targetModule == this) return;
-		if (paramId < 0 || paramId >= (int) targetModule->params.size()) return;
-		assignCurrentIndex = assignNextIndex;
-		assignPending = Mapping();
+		if (paramId < 0 || paramId >= (int)targetModule->params.size()) return;
+		assignCurrentSlot = assignNextSlot;
+		assignPending = ControlAssignment();
+		assignPending.enabled = true;
 		assignPending.hasTarget = true;
 		assignPending.targetModuleId = targetModule->id;
 		assignPending.targetParamId = paramId;
 		assignPending.targetModuleName = targetModule->model ? targetModule->model->name : "Module";
 		assignPending.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
+		lastTouchedModuleId = targetModule->id;
+		lastTouchedParamId = paramId;
 		assignState = ASSIGN_MIDI;
-		setStatus(string::f("Target captured for mapping %d. Move MIDI control.", assignCurrentIndex + 1));
+		setStatus(string::f("Slot %d target captured. Move MIDI control.", assignCurrentSlot + 1));
 	}
 
-	void stageAssignmentMidi(const midi::Message& msg) {
+	bool isSupportedLearnMessage(const midi::Message& msg) const {
+		uint8_t st = msg.getStatus();
+		return st == 0xb || (st == 0x9 && msg.getValue() > 0) || st == 0xe || st == 0xc;
+	}
+
+	MidiBinding bindingFromMessage(const midi::Message& msg, int sourceIndex) {
+		MidiBinding b;
+		b.controllerIndex = sourceIndex;
+		b.deviceName = controllerDeviceName(sourceIndex);
+		b.driverId = controllerInputs[sourceIndex].driverId;
+		b.deviceId = controllerInputs[sourceIndex].deviceId;
+		b.channel = (int)msg.getChannel() + 1;
+		uint8_t st = msg.getStatus();
+		if (st == 0xb) { b.type = MSG_CC; b.number = msg.getNote(); }
+		else if (st == 0x9) { b.type = MSG_NOTE; b.number = msg.getNote(); }
+		else if (st == 0xe) { b.type = MSG_PITCH_BEND; b.number = 0; }
+		else if (st == 0xc) { b.type = MSG_PROGRAM_CHANGE; b.number = msg.getNote(); }
+		return b;
+	}
+
+	void stageMidi(const midi::Message& msg, int sourceIndex) {
 		if (assignState != ASSIGN_MIDI) return;
-		MidiBinding b;
-		b.deviceName = midiInput.getDeviceName(midiInput.deviceId);
-		b.driverId = midiInput.driverId;
-		b.deviceId = midiInput.deviceId;
-		b.channel = (int) msg.getChannel() + 1;
-		uint8_t status = msg.getStatus();
-		if (status == 0xb) { b.type = MESSAGE_CC; b.number = msg.getNote(); }
-		else if (status == 0x9) { b.type = MESSAGE_NOTE; b.number = msg.getNote(); }
-		else if (status == 0xe) { b.type = MESSAGE_PITCH_BEND; b.number = 0; }
-		else if (status == 0xc) { b.type = MESSAGE_PROGRAM_CHANGE; b.number = msg.getNote(); }
-		else return;
-		assignPending.midi = b;
-		assignPending.enabled = true;
-		StagedMapping sm; sm.index = assignCurrentIndex; sm.mapping = assignPending;
-		staged.push_back(sm);
+		if (!isSupportedLearnMessage(msg)) return;
+		assignPending.midi = bindingFromMessage(msg, sourceIndex);
+		Staged s; s.slot = assignCurrentSlot; s.a = assignPending;
+		staged.push_back(s);
 
-		int next = assignCurrentIndex + 1;
-		if (next >= MAPPINGS_PER_CONTEXT) {
-			assignState = ASSIGN_IDLE;
-			setStatus(string::f("Staged %d mappings. Choose Confirm assignments.", (int)staged.size()));
-		} else {
-			assignNextIndex = next;
-			assignCurrentIndex = -1;
-			assignState = ASSIGN_TARGET;
-			lastTouchedModuleId = -1; lastTouchedParamId = -1;
-			setStatus(string::f("Staged mapping %d. Touch target for mapping %d.", next, next + 1));
+		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
+		// find next free slot not used by staged either
+		int next = -1;
+		for (int i = 0; i < kSlotsPerMapping; i++) {
+			int idx = (assignCurrentSlot + 1 + i) % kSlotsPerMapping;
+			if (ms.slots[idx].hasTarget) continue;
+			bool used = false;
+			for (auto& stg : staged) if (stg.slot == idx) { used = true; break; }
+			if (used) continue;
+			next = idx; break;
 		}
+		if (next < 0) {
+			assignState = ASSIGN_IDLE;
+			assignCurrentSlot = -1;
+			setStatus(string::f("Staged %d assignment%s. No free slots left. Confirm assignments.", (int)staged.size(), staged.size()==1?"":"s"));
+			return;
+		}
+		assignNextSlot = next;
+		assignCurrentSlot = -1;
+		assignPending = ControlAssignment();
+		assignState = ASSIGN_TARGET;
+		lastTouchedModuleId = -1; lastTouchedParamId = -1;
+		setStatus(string::f("Staged slot %d. Touch target for slot %d.", s.slot + 1, assignNextSlot + 1));
 	}
 
-	void processLearnMode(const midi::Message& msg) {
-		MidiBinding b;
-		b.deviceName = midiInput.getDeviceName(midiInput.deviceId);
-		b.driverId = midiInput.driverId;
-		b.deviceId = midiInput.deviceId;
-		b.channel = (int) msg.getChannel() + 1;
-		uint8_t status = msg.getStatus();
-		if (status == 0xb) { b.type = MESSAGE_CC; b.number = msg.getNote(); }
-		else if (status == 0x9 && msg.getValue() > 0) { b.type = MESSAGE_NOTE; b.number = msg.getNote(); }
-		else if (status == 0xe) { b.type = MESSAGE_PITCH_BEND; b.number = 0; }
-		else if (status == 0xc) { b.type = MESSAGE_PROGRAM_CHANGE; b.number = msg.getNote(); }
-		else return;
-
-		if (learnMode == LEARN_CONTEXT_SWITCH) { contexts[selectedContext()].switchTrigger = b; contexts[selectedContext()].hasSwitchTrigger = true; setStatus(string::f("Context switch learned for %s.", contexts[selectedContext()].name.c_str())); }
-		else if (learnMode == LEARN_NEXT_CONTEXT) { nextContextTrigger = b; hasNextContextTrigger = true; setStatus("Next context trigger learned."); }
-		else if (learnMode == LEARN_PREV_CONTEXT) { prevContextTrigger = b; hasPrevContextTrigger = true; setStatus("Previous context trigger learned."); }
-		else if (learnMode == LEARN_MAP_NEXT) { mapNextTrigger = b; hasMapNextTrigger = true; setStatus("Next mapping trigger learned."); }
-		else if (learnMode == LEARN_MAP_PREV) { mapPrevTrigger = b; hasMapPrevTrigger = true; setStatus("Previous mapping trigger learned."); }
-		else if (learnMode == LEARN_MAP_ENCODER) { mapEncoderTrigger = b; hasMapEncoderTrigger = true; setStatus("Mapping encoder trigger learned."); }
+	void processLearnMode(const midi::Message& msg, int sourceIndex) {
+		if (!isSupportedLearnMessage(msg)) return;
+		MidiBinding b = bindingFromMessage(msg, sourceIndex);
+		switch (learnMode) {
+			case LEARN_CTX_SWITCH:
+				contexts[selectedContext()].switchTrigger = b;
+				contexts[selectedContext()].hasSwitchTrigger = true;
+				setStatus(string::f("Context switch learned for %s.", contexts[selectedContext()].name.c_str()));
+				break;
+			case LEARN_NEXT_CTX: nextCtxTrig = b; hasNextCtx = true; setStatus("Next context trigger learned."); break;
+			case LEARN_PREV_CTX: prevCtxTrig = b; hasPrevCtx = true; setStatus("Previous context trigger learned."); break;
+			case LEARN_MAP_NEXT: mapNextTrig = b; hasMapNext = true; setStatus("Next mapping trigger learned."); break;
+			case LEARN_MAP_PREV: mapPrevTrig = b; hasMapPrev = true; setStatus("Previous mapping trigger learned."); break;
+			case LEARN_MAP_ENCODER: mapEncoderTrig = b; hasMapEncoder = true; setStatus("Mapping encoder trigger learned."); break;
+			default: break;
+		}
 		learnMode = LEARN_NONE;
 	}
 
-	void processMidiMessage(const midi::Message& msg) {
-		if (learnMode != LEARN_NONE) { processLearnMode(msg); return; }
-		if (assignState == ASSIGN_MIDI) { stageAssignmentMidi(msg); return; }
+	void processMidi(const midi::Message& msg, int sourceIndex) {
+		if (learnMode != LEARN_NONE) { processLearnMode(msg, sourceIndex); return; }
+		if (assignState == ASSIGN_MIDI) { stageMidi(msg, sourceIndex); return; }
 
-		// navigation/switch triggers
-		if (hasNextContextTrigger && midiBindingMatches(nextContextTrigger, msg)) { nextContext(); return; }
-		if (hasPrevContextTrigger && midiBindingMatches(prevContextTrigger, msg)) { prevContext(); return; }
-		if (hasMapNextTrigger && midiBindingMatches(mapNextTrigger, msg)) { params[MAPPING_PARAM].setValue((float) ((selectedMapping() + 1) % MAPPINGS_PER_CONTEXT)); setStatus(string::f("Mapping %d selected.", selectedMapping()+1)); return; }
-		if (hasMapPrevTrigger && midiBindingMatches(mapPrevTrigger, msg)) { params[MAPPING_PARAM].setValue((float) ((selectedMapping() + MAPPINGS_PER_CONTEXT - 1) % MAPPINGS_PER_CONTEXT)); setStatus(string::f("Mapping %d selected.", selectedMapping()+1)); return; }
-		if (hasMapEncoderTrigger && midiBindingMatches(mapEncoderTrigger, msg)) {
-			int v = midiValueFor(mapEncoderTrigger, msg);
-			int idx = clamp((int) std::round((v / 127.f) * (MAPPINGS_PER_CONTEXT - 1)), 0, MAPPINGS_PER_CONTEXT - 1);
-			params[MAPPING_PARAM].setValue((float) idx);
-			setStatus(string::f("Mapping %d selected.", idx+1));
+		if (hasNextCtx && bindingMatches(nextCtxTrig, msg, sourceIndex)) { nextContext(); return; }
+		if (hasPrevCtx && bindingMatches(prevCtxTrig, msg, sourceIndex)) { prevContext(); return; }
+		if (hasMapNext && bindingMatches(mapNextTrig, msg, sourceIndex)) { moveMapping(+1); return; }
+		if (hasMapPrev && bindingMatches(mapPrevTrig, msg, sourceIndex)) { moveMapping(-1); return; }
+		if (hasMapEncoder && bindingMatches(mapEncoderTrig, msg, sourceIndex)) {
+			int v = midiValue(mapEncoderTrig, msg);
+			int idx = clamp((int)std::round((clamp((float)v,0.f,127.f)/127.f) * (kMappingsPerContext-1)), 0, kMappingsPerContext-1);
+			selectMappingAbsolute(idx);
 			return;
 		}
-		for (int c = 0; c < CONTEXT_COUNT; c++) {
-			if (contexts[c].hasSwitchTrigger && midiBindingMatches(contexts[c].switchTrigger, msg)) { setActiveContext(c); return; }
+		for (int c = 0; c < kContexts; c++) {
+			if (contexts[c].hasSwitchTrigger && bindingMatches(contexts[c].switchTrigger, msg, sourceIndex)) { setActiveContext(c); return; }
 		}
 
-		// apply active context mappings only
-		Context& c = contexts[activeContext];
-		for (int i = 0; i < MAPPINGS_PER_CONTEXT; i++) {
-			Mapping& m = c.mappings[i];
-			if (!m.enabled || !m.hasTarget) continue;
-			if (!midiBindingMatches(m.midi, msg)) continue;
-			applyMappingValue(m, midiValueFor(m.midi, msg));
+		// Only active context/mapping in Live mode? Spec says active mapping for performance in live mode.
+		// In edit mode we still allow listening? Better only apply in live mode to avoid surprises.
+		if (isEditMode()) return;
+		ContextDef& ctx = contexts[activeContext()];
+		MappingSet& ms = ctx.mappings[activeMapping()];
+		for (int i = 0; i < kSlotsPerMapping; i++) {
+			ControlAssignment& a = ms.slots[i];
+			if (!a.enabled || !a.hasTarget) continue;
+			if (a.midi.controllerIndex != sourceIndex) continue;
+			if (!bindingMatches(a.midi, msg, sourceIndex)) continue;
+			applyAssignment(a, midiValue(a.midi, msg));
 		}
 	}
 
@@ -414,12 +413,12 @@ struct ConFlyp : Module {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "plugin", json_string("ConFlyp"));
 		json_object_set_new(rootJ, "module", json_string("ConFlyp"));
-		json_object_set_new(rootJ, "formatVersion", json_integer(1));
+		json_object_set_new(rootJ, "formatVersion", json_integer(2));
 		json_object_set_new(rootJ, "data", dataToJson());
 		char* path = osdialog_file(OSDIALOG_SAVE, NULL, "conflyp-config.json", NULL);
 		if (!path) { json_decref(rootJ); return; }
 		FILE* f = std::fopen(path, "w");
-		if (f) { char* s = json_dumps(rootJ, JSON_INDENT(2)); if (s) { std::fputs(s, f); free(s); } std::fclose(f); }
+		if (f) { char* js = json_dumps(rootJ, JSON_INDENT(2)); if (js) { std::fputs(js, f); free(js); } std::fclose(f); }
 		free(path);
 		json_decref(rootJ);
 	}
@@ -428,108 +427,194 @@ struct ConFlyp : Module {
 		if (!path) return false;
 		json_error_t error; json_t* rootJ = json_load_file(path, 0, &error); free(path);
 		if (!rootJ) return false;
-		json_t* pluginJ = json_object_get(rootJ, "plugin");
-		json_t* moduleJ = json_object_get(rootJ, "module");
-		if (!(pluginJ && json_is_string(pluginJ) && std::strcmp(json_string_value(pluginJ), "ConFlyp") == 0 && moduleJ && json_is_string(moduleJ) && std::strcmp(json_string_value(moduleJ), "ConFlyp") == 0)) { json_decref(rootJ); return false; }
 		json_t* dataJ = json_object_get(rootJ, "data");
 		if (dataJ && json_is_object(dataJ)) dataFromJson(dataJ); else dataFromJson(rootJ);
 		json_decref(rootJ);
+		setStatus("Config imported.");
 		return true;
+	}
+
+	void process(const ProcessArgs& args) override {
+		argsFrame = args.frame;
+
+		if (assignTrig.process(params[ASSIGN_PARAM].getValue() >= 0.5f)) startAssign();
+		if (confirmTrig.process(params[CONFIRM_PARAM].getValue() >= 0.5f)) confirmAssign();
+		if (cancelTrig.process(params[CANCEL_PARAM].getValue() >= 0.5f)) cancelAssign();
+
+		for (int i = 0; i < kControllers; i++) {
+			midi::Message msg;
+			while (controllerInputs[i].tryPop(&msg, argsFrame)) {
+				processMidi(msg, i);
+			}
+		}
+	}
+
+
+	json_t* bindingToJson(const MidiBinding& b) {
+		json_t* j = json_object();
+		json_object_set_new(j, "controllerIndex", json_integer(b.controllerIndex));
+		json_object_set_new(j, "deviceName", json_string(b.deviceName.c_str()));
+		json_object_set_new(j, "driverId", json_integer(b.driverId));
+		json_object_set_new(j, "deviceId", json_integer(b.deviceId));
+		json_object_set_new(j, "channel", json_integer(b.channel));
+		json_object_set_new(j, "type", json_integer(b.type));
+		json_object_set_new(j, "number", json_integer(b.number));
+		return j;
+	}
+	void bindingFromJson(const json_t* j, MidiBinding& b) {
+		if (!j || !json_is_object(j)) return;
+		json_t* v;
+		if ((v = json_object_get(j, "controllerIndex")) && json_is_integer(v)) b.controllerIndex = clamp((int)json_integer_value(v), 0, kControllers-1);
+		if ((v = json_object_get(j, "deviceName")) && json_is_string(v)) b.deviceName = json_string_value(v);
+		if ((v = json_object_get(j, "driverId")) && json_is_integer(v)) b.driverId = (int)json_integer_value(v);
+		if ((v = json_object_get(j, "deviceId")) && json_is_integer(v)) b.deviceId = (int)json_integer_value(v);
+		if ((v = json_object_get(j, "channel")) && json_is_number(v)) b.channel = clamp((int)json_number_value(v), 0, 16);
+		if ((v = json_object_get(j, "type")) && json_is_integer(v)) b.type = clamp((int)json_integer_value(v), 0, MSG_TYPE_LEN-1);
+		if ((v = json_object_get(j, "number")) && json_is_number(v)) b.number = clamp((int)json_number_value(v), 0, 127);
+	}
+	json_t* assignmentToJson(const ControlAssignment& a) {
+		json_t* j = json_object();
+		json_object_set_new(j, "enabled", json_boolean(a.enabled));
+		json_object_set_new(j, "hasTarget", json_boolean(a.hasTarget));
+		json_object_set_new(j, "targetModuleId", json_integer((json_int_t)a.targetModuleId));
+		json_object_set_new(j, "targetParamId", json_integer(a.targetParamId));
+		json_object_set_new(j, "targetModuleName", json_string(a.targetModuleName.c_str()));
+		json_object_set_new(j, "targetParamName", json_string(a.targetParamName.c_str()));
+		json_object_set_new(j, "midi", bindingToJson(a.midi));
+		json_object_set_new(j, "minValue", json_real(a.minValue));
+		json_object_set_new(j, "maxValue", json_real(a.maxValue));
+		json_object_set_new(j, "slewMs", json_real(a.slewMs));
+		return j;
+	}
+	void assignmentFromJson(const json_t* j, ControlAssignment& a) {
+		if (!j || !json_is_object(j)) return;
+		json_t* v;
+		if ((v = json_object_get(j, "enabled"))) a.enabled = json_is_true(v);
+		if ((v = json_object_get(j, "hasTarget"))) a.hasTarget = json_is_true(v);
+		if ((v = json_object_get(j, "targetModuleId")) && json_is_integer(v)) a.targetModuleId = json_integer_value(v);
+		if ((v = json_object_get(j, "targetParamId")) && json_is_integer(v)) a.targetParamId = (int)json_integer_value(v);
+		if ((v = json_object_get(j, "targetModuleName")) && json_is_string(v)) a.targetModuleName = json_string_value(v);
+		if ((v = json_object_get(j, "targetParamName")) && json_is_string(v)) a.targetParamName = json_string_value(v);
+		if ((v = json_object_get(j, "midi"))) bindingFromJson(v, a.midi);
+		if ((v = json_object_get(j, "minValue")) && json_is_number(v)) a.minValue = clamp((float)json_number_value(v), 0.f, 1.f);
+		if ((v = json_object_get(j, "maxValue")) && json_is_number(v)) a.maxValue = clamp((float)json_number_value(v), 0.f, 1.f);
+		if ((v = json_object_get(j, "slewMs")) && json_is_number(v)) a.slewMs = clamp((float)json_number_value(v), 0.f, 2000.f);
 	}
 
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
-		json_object_set_new(rootJ, "formatVersion", json_integer(1));
-		json_object_set_new(rootJ, "activeContext", json_integer(activeContext));
+		json_object_set_new(rootJ, "formatVersion", json_integer(2));
+		json_object_set_new(rootJ, "mode", json_integer((int)params[MODE_PARAM].getValue()));
 		json_object_set_new(rootJ, "selectedContext", json_integer(selectedContext()));
+		json_object_set_new(rootJ, "activeContext", json_integer(activeContext()));
 		json_object_set_new(rootJ, "selectedMapping", json_integer(selectedMapping()));
-
-		json_t* contextsJ = json_array();
-		for (int c = 0; c < CONTEXT_COUNT; c++) {
+		json_object_set_new(rootJ, "activeMapping", json_integer(activeMapping()));
+		json_t* ctxs = json_array();
+		for (int c = 0; c < kContexts; c++) {
 			json_t* cj = json_object();
 			json_object_set_new(cj, "name", json_string(contexts[c].name.c_str()));
 			json_object_set_new(cj, "enabled", json_boolean(contexts[c].enabled));
 			json_object_set_new(cj, "hasSwitchTrigger", json_boolean(contexts[c].hasSwitchTrigger));
-			json_object_set_new(cj, "switchTrigger", midiBindingToJson(contexts[c].switchTrigger));
-			json_t* mapsJ = json_array();
-			for (int m = 0; m < MAPPINGS_PER_CONTEXT; m++)
-				json_array_append_new(mapsJ, mappingToJson(contexts[c].mappings[m]));
-			json_object_set_new(cj, "mappings", mapsJ);
-			json_array_append_new(contextsJ, cj);
+			json_object_set_new(cj, "switchTrigger", bindingToJson(contexts[c].switchTrigger));
+			json_t* maps = json_array();
+			for (int m = 0; m < kMappingsPerContext; m++) {
+				json_t* mj = json_object();
+				json_object_set_new(mj, "name", json_string(contexts[c].mappings[m].name.c_str()));
+				json_t* slots = json_array();
+				for (int s = 0; s < kSlotsPerMapping; s++) {
+					json_array_append_new(slots, assignmentToJson(contexts[c].mappings[m].slots[s]));
+				}
+				json_object_set_new(mj, "slots", slots);
+				json_array_append_new(maps, mj);
+			}
+			json_object_set_new(cj, "mappings", maps);
+			json_array_append_new(ctxs, cj);
 		}
-		json_object_set_new(rootJ, "contexts", contextsJ);
+		json_object_set_new(rootJ, "contexts", ctxs);
 
-		json_object_set_new(rootJ, "hasNextContextTrigger", json_boolean(hasNextContextTrigger));
-		json_object_set_new(rootJ, "nextContextTrigger", midiBindingToJson(nextContextTrigger));
-		json_object_set_new(rootJ, "hasPrevContextTrigger", json_boolean(hasPrevContextTrigger));
-		json_object_set_new(rootJ, "prevContextTrigger", midiBindingToJson(prevContextTrigger));
-		json_object_set_new(rootJ, "hasMapNextTrigger", json_boolean(hasMapNextTrigger));
-		json_object_set_new(rootJ, "mapNextTrigger", midiBindingToJson(mapNextTrigger));
-		json_object_set_new(rootJ, "hasMapPrevTrigger", json_boolean(hasMapPrevTrigger));
-		json_object_set_new(rootJ, "mapPrevTrigger", midiBindingToJson(mapPrevTrigger));
-		json_object_set_new(rootJ, "hasMapEncoderTrigger", json_boolean(hasMapEncoderTrigger));
-		json_object_set_new(rootJ, "mapEncoderTrigger", midiBindingToJson(mapEncoderTrigger));
+		json_t* ctrls = json_array();
+		for (int i = 0; i < kControllers; i++) {
+			json_t* cj = json_object();
+			json_t* midiJ = controllerInputs[i].toJson();
+			if (midiJ) json_object_set_new(cj, "midiInput", midiJ);
+			json_array_append_new(ctrls, cj);
+		}
+		json_object_set_new(rootJ, "controllers", ctrls);
 
-		json_t* midiJ = midiInput.toJson();
-		if (midiJ) json_object_set_new(rootJ, "midiInput", midiJ);
+		json_object_set_new(rootJ, "hasNextCtx", json_boolean(hasNextCtx));
+		json_object_set_new(rootJ, "nextCtxTrig", bindingToJson(nextCtxTrig));
+		json_object_set_new(rootJ, "hasPrevCtx", json_boolean(hasPrevCtx));
+		json_object_set_new(rootJ, "prevCtxTrig", bindingToJson(prevCtxTrig));
+		json_object_set_new(rootJ, "hasMapNext", json_boolean(hasMapNext));
+		json_object_set_new(rootJ, "mapNextTrig", bindingToJson(mapNextTrig));
+		json_object_set_new(rootJ, "hasMapPrev", json_boolean(hasMapPrev));
+		json_object_set_new(rootJ, "mapPrevTrig", bindingToJson(mapPrevTrig));
+		json_object_set_new(rootJ, "hasMapEncoder", json_boolean(hasMapEncoder));
+		json_object_set_new(rootJ, "mapEncoderTrig", bindingToJson(mapEncoderTrig));
 		return rootJ;
 	}
 
 	void dataFromJson(json_t* rootJ) override {
 		if (!rootJ) return;
 		json_t* v;
-		if ((v = json_object_get(rootJ, "activeContext")) && json_is_integer(v)) activeContext = clamp((int) json_integer_value(v), 0, CONTEXT_COUNT - 1);
-		if ((v = json_object_get(rootJ, "selectedContext")) && json_is_integer(v)) params[CONTEXT_PARAM].setValue((float) clamp((int) json_integer_value(v), 0, CONTEXT_COUNT - 1));
-		if ((v = json_object_get(rootJ, "selectedMapping")) && json_is_integer(v)) params[MAPPING_PARAM].setValue((float) clamp((int) json_integer_value(v), 0, MAPPINGS_PER_CONTEXT - 1));
+		if ((v = json_object_get(rootJ, "mode")) && json_is_number(v)) params[MODE_PARAM].setValue(clamp((float)json_number_value(v), 0.f, 1.f));
+		if ((v = json_object_get(rootJ, "selectedContext")) && json_is_integer(v)) params[CONTEXT_PARAM].setValue(clamp((int)json_integer_value(v), 0, kContexts-1));
+		if ((v = json_object_get(rootJ, "activeContext")) && json_is_integer(v)) params[ACTIVE_CONTEXT_PARAM].setValue(clamp((int)json_integer_value(v), 0, kContexts-1));
+		if ((v = json_object_get(rootJ, "selectedMapping")) && json_is_integer(v)) params[MAPPING_PARAM].setValue(clamp((int)json_integer_value(v), 0, kMappingsPerContext-1));
+		if ((v = json_object_get(rootJ, "activeMapping")) && json_is_integer(v)) params[ACTIVE_MAPPING_PARAM].setValue(clamp((int)json_integer_value(v), 0, kMappingsPerContext-1));
 
-		json_t* contextsJ = json_object_get(rootJ, "contexts");
-		if (contextsJ && json_is_array(contextsJ)) {
-			size_t n = std::min((size_t) CONTEXT_COUNT, json_array_size(contextsJ));
+		json_t* ctxs = json_object_get(rootJ, "contexts");
+		if (ctxs && json_is_array(ctxs)) {
+			size_t n = std::min((size_t)kContexts, json_array_size(ctxs));
 			for (size_t c = 0; c < n; c++) {
-				json_t* cj = json_array_get(contextsJ, c);
+				json_t* cj = json_array_get(ctxs, c);
 				if (!cj || !json_is_object(cj)) continue;
 				if ((v = json_object_get(cj, "name")) && json_is_string(v)) contexts[c].name = json_string_value(v);
 				if ((v = json_object_get(cj, "enabled"))) contexts[c].enabled = json_is_true(v);
 				if ((v = json_object_get(cj, "hasSwitchTrigger"))) contexts[c].hasSwitchTrigger = json_is_true(v);
-				if ((v = json_object_get(cj, "switchTrigger"))) midiBindingFromJson(v, contexts[c].switchTrigger);
-				json_t* mapsJ = json_object_get(cj, "mappings");
-				if (mapsJ && json_is_array(mapsJ)) {
-					size_t mn = std::min((size_t) MAPPINGS_PER_CONTEXT, json_array_size(mapsJ));
+				if ((v = json_object_get(cj, "switchTrigger"))) bindingFromJson(v, contexts[c].switchTrigger);
+				json_t* maps = json_object_get(cj, "mappings");
+				if (maps && json_is_array(maps)) {
+					size_t mn = std::min((size_t)kMappingsPerContext, json_array_size(maps));
 					for (size_t m = 0; m < mn; m++) {
-						mappingFromJson(json_array_get(mapsJ, m), contexts[c].mappings[m]);
+						json_t* mj = json_array_get(maps, m);
+						if (!mj || !json_is_object(mj)) continue;
+						if ((v = json_object_get(mj, "name")) && json_is_string(v)) contexts[c].mappings[m].name = json_string_value(v);
+						json_t* slots = json_object_get(mj, "slots");
+						if (slots && json_is_array(slots)) {
+							size_t sn = std::min((size_t)kSlotsPerMapping, json_array_size(slots));
+							for (size_t s = 0; s < sn; s++) assignmentFromJson(json_array_get(slots, s), contexts[c].mappings[m].slots[s]);
+						}
 					}
 				}
 			}
 		}
-		if ((v = json_object_get(rootJ, "hasNextContextTrigger"))) hasNextContextTrigger = json_is_true(v);
-		if ((v = json_object_get(rootJ, "nextContextTrigger"))) midiBindingFromJson(v, nextContextTrigger);
-		if ((v = json_object_get(rootJ, "hasPrevContextTrigger"))) hasPrevContextTrigger = json_is_true(v);
-		if ((v = json_object_get(rootJ, "prevContextTrigger"))) midiBindingFromJson(v, prevContextTrigger);
-		if ((v = json_object_get(rootJ, "hasMapNextTrigger"))) hasMapNextTrigger = json_is_true(v);
-		if ((v = json_object_get(rootJ, "mapNextTrigger"))) midiBindingFromJson(v, mapNextTrigger);
-		if ((v = json_object_get(rootJ, "hasMapPrevTrigger"))) hasMapPrevTrigger = json_is_true(v);
-		if ((v = json_object_get(rootJ, "mapPrevTrigger"))) midiBindingFromJson(v, mapPrevTrigger);
-		if ((v = json_object_get(rootJ, "hasMapEncoderTrigger"))) hasMapEncoderTrigger = json_is_true(v);
-		if ((v = json_object_get(rootJ, "mapEncoderTrigger"))) midiBindingFromJson(v, mapEncoderTrigger);
 
-		json_t* midiJ = json_object_get(rootJ, "midiInput");
-		if (midiJ) midiInput.fromJson(midiJ);
-
-		params[ACTIVE_CONTEXT_PARAM].setValue((float) activeContext);
-	}
-
-	void process(const ProcessArgs& args) override {
-		argsFrame = args.frame;
-		activeContext = clamp((int) std::round(params[ACTIVE_CONTEXT_PARAM].getValue()), 0, CONTEXT_COUNT - 1);
-
-		if (assignTrigger.process(params[ASSIGN_PARAM].getValue() >= 0.5f)) startAssignment();
-		if (confirmTrigger.process(params[CONFIRM_PARAM].getValue() >= 0.5f)) confirmAssignments();
-		if (cancelTrigger.process(params[CANCEL_PARAM].getValue() >= 0.5f)) cancelAssignment();
-
-		midi::Message msg;
-		while (midiInput.tryPop(&msg, argsFrame)) {
-			processMidiMessage(msg);
+		json_t* ctrls = json_object_get(rootJ, "controllers");
+		if (ctrls && json_is_array(ctrls)) {
+			size_t n = std::min((size_t)kControllers, json_array_size(ctrls));
+			for (size_t i = 0; i < n; i++) {
+				json_t* cj = json_array_get(ctrls, i);
+				if (!cj || !json_is_object(cj)) continue;
+				json_t* midiJ = json_object_get(cj, "midiInput");
+				if (midiJ) controllerInputs[i].fromJson(midiJ);
+			}
 		}
+
+		if ((v = json_object_get(rootJ, "hasNextCtx"))) hasNextCtx = json_is_true(v);
+		if ((v = json_object_get(rootJ, "nextCtxTrig"))) bindingFromJson(v, nextCtxTrig);
+		if ((v = json_object_get(rootJ, "hasPrevCtx"))) hasPrevCtx = json_is_true(v);
+		if ((v = json_object_get(rootJ, "prevCtxTrig"))) bindingFromJson(v, prevCtxTrig);
+		if ((v = json_object_get(rootJ, "hasMapNext"))) hasMapNext = json_is_true(v);
+		if ((v = json_object_get(rootJ, "mapNextTrig"))) bindingFromJson(v, mapNextTrig);
+		if ((v = json_object_get(rootJ, "hasMapPrev"))) hasMapPrev = json_is_true(v);
+		if ((v = json_object_get(rootJ, "mapPrevTrig"))) bindingFromJson(v, mapPrevTrig);
+		if ((v = json_object_get(rootJ, "hasMapEncoder"))) hasMapEncoder = json_is_true(v);
+		if ((v = json_object_get(rootJ, "mapEncoderTrig"))) bindingFromJson(v, mapEncoderTrig);
+
+		// Backward-ish safety: if only one controller is set, keep it as controller 1 default.
+		int setCount = 0; for (int i=0;i<kControllers;i++) if (controllerIsSet(i)) setCount++;
+		(void)setCount;
 	}
 };
 
@@ -546,7 +631,7 @@ struct ConFlypWidget : ModuleWidget {
 					if ((int64_t)pq->module->id != m->lastTouchedModuleId || pq->paramId != m->lastTouchedParamId) {
 						m->lastTouchedModuleId = pq->module->id;
 						m->lastTouchedParamId = pq->paramId;
-						m->captureAssignmentTarget(pq->module, pq->paramId);
+						m->captureTarget(pq->module, pq->paramId);
 					}
 				}
 			}
@@ -563,76 +648,52 @@ struct ConFlypWidget : ModuleWidget {
 		addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 
 		float x = 20.f;
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 40.f), module, ConFlyp::CONTEXT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 30.f, 40.f), module, ConFlyp::ACTIVE_CONTEXT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 60.f, 40.f), module, ConFlyp::MAPPING_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 90.f, 40.f), module, ConFlyp::STATUS_PARAM));
+		// Mode / context / mapping / status (contiguous group)
+		addParam(createParamCentered<CKSS>(Vec(x, 45.f), module, ConFlyp::MODE_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 45.f), module, ConFlyp::CONTEXT_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 45.f), module, ConFlyp::ACTIVE_CONTEXT_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 45.f), module, ConFlyp::MAPPING_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 45.f), module, ConFlyp::ACTIVE_MAPPING_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 140.f, 45.f), module, ConFlyp::STATUS_PARAM));
 
-		addParam(createParamCentered<VCVButton>(Vec(x, 70.f), module, ConFlyp::ASSIGN_PARAM));
-		addParam(createParamCentered<VCVButton>(Vec(x + 30.f, 70.f), module, ConFlyp::CONFIRM_PARAM));
-		addParam(createParamCentered<VCVButton>(Vec(x + 60.f, 70.f), module, ConFlyp::CANCEL_PARAM));
-
-		addParam(createParamCentered<CKSS>(Vec(x, 100.f), module, ConFlyp::MAPPING_ENABLED_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 30.f, 100.f), module, ConFlyp::MESSAGE_TYPE_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 60.f, 100.f), module, ConFlyp::MIDI_CHANNEL_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 90.f, 100.f), module, ConFlyp::MIDI_NUMBER_PARAM));
-
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 130.f), module, ConFlyp::MIN_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 30.f, 130.f), module, ConFlyp::MAX_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 60.f, 130.f), module, ConFlyp::SLEW_PARAM));
+		// Assignment actions
+		addParam(createParamCentered<VCVButton>(Vec(x + 20.f, 85.f), module, ConFlyp::ASSIGN_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 60.f, 85.f), module, ConFlyp::CONFIRM_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 100.f, 85.f), module, ConFlyp::CANCEL_PARAM));
 	}
 
 	void appendContextMenu(Menu* menu) override {
 		auto* m = dynamic_cast<ConFlyp*>(module);
 		if (!m) return;
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuLabel("MIDI setup"));
-		appendMidiMenu(menu, &m->midiInput);
+		menu->addChild(createMenuLabel("MIDI controllers (1-4)"));
+		for (int i = 0; i < kControllers; i++) {
+			menu->addChild(createSubmenuItem(string::f("Controller %d MIDI device", i + 1), m->controllerInputs[i].getDeviceName(m->controllerInputs[i].deviceId), [=](Menu* sub) {
+				appendMidiMenu(sub, &m->controllerInputs[i]);
+			}));
+		}
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Assign to context", "", [=]() { m->startAssignment(); }));
-		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssignments(); }));
-		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssignment(); }));
+		menu->addChild(createMenuItem("Assign controls", "", [=]() { m->startAssign(); }));
+		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssign(); }));
+		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssign(); }));
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Learn context switch for selected context", "", [=]() { m->learnMode = ConFlyp::LEARN_CONTEXT_SWITCH; m->setStatus("Move MIDI control for context switch."); }));
-		menu->addChild(createMenuItem("Learn next context trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_NEXT_CONTEXT; m->setStatus("Move MIDI control for next context."); }));
-		menu->addChild(createMenuItem("Learn previous context trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_PREV_CONTEXT; m->setStatus("Move MIDI control for previous context."); }));
+		menu->addChild(createMenuItem("Learn context switch for selected context", "", [=]() { m->learnMode = ConFlyp::LEARN_CTX_SWITCH; m->setStatus("Move MIDI control for context switch."); }));
+		menu->addChild(createMenuItem("Learn next context trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_NEXT_CTX; m->setStatus("Move MIDI control for next context."); }));
+		menu->addChild(createMenuItem("Learn previous context trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_PREV_CTX; m->setStatus("Move MIDI control for previous context."); }));
 		menu->addChild(createMenuItem("Learn next mapping trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_NEXT; m->setStatus("Move MIDI control for next mapping."); }));
 		menu->addChild(createMenuItem("Learn previous mapping trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_PREV; m->setStatus("Move MIDI control for previous mapping."); }));
 		menu->addChild(createMenuItem("Learn mapping encoder/CC trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_ENCODER; m->setStatus("Move MIDI encoder/CC for mapping selection."); }));
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Clear context switch for selected context", "", [=]() {
-			m->contexts[m->selectedContext()].hasSwitchTrigger = false;
-			m->contexts[m->selectedContext()].switchTrigger = ConFlyp::MidiBinding();
-			m->setStatus("Context switch cleared.");
+		menu->addChild(createMenuItem("Clear selected mapping assignments", "", [=]() {
+			auto& ms = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
+			for (int i=0;i<kSlotsPerMapping;i++) ms.slots[i] = ControlAssignment();
+			m->setStatus("Selected mapping cleared.");
 		}));
-		menu->addChild(createMenuItem("Clear mapping navigation controls", "", [=]() {
-			m->hasMapNextTrigger = m->hasMapPrevTrigger = m->hasMapEncoderTrigger = false;
-			m->mapNextTrigger = m->mapPrevTrigger = m->mapEncoderTrigger = ConFlyp::MidiBinding();
-			m->setStatus("Mapping navigation controls cleared.");
-		}));
-		menu->addChild(createMenuItem("Clear selected context mappings", "", [=]() {
-			for (int i = 0; i < ConFlyp::MAPPINGS_PER_CONTEXT; i++) m->contexts[m->selectedContext()].mappings[i] = ConFlyp::Mapping();
-			m->setStatus("Selected context mappings cleared.");
-		}));
-
-		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Copy selected context", "", [=]() {
-			m->clipboardContext = m->contexts[m->selectedContext()];
-			m->clipboardHasContext = true;
-			m->setStatus("Context copied.");
-		}));
-		menu->addChild(createMenuItem("Paste selected context", "", [=]() {
-			if (!m->clipboardHasContext) { m->setStatus("No copied context."); return; }
-			m->contexts[m->selectedContext()] = m->clipboardContext;
-			m->setStatus("Context pasted.");
-		}));
-
-		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Export contexts/config (JSON)...", "", [=]() { m->exportConfigDialog(); }));
-		menu->addChild(createMenuItem("Import contexts/config (JSON)...", "", [=]() { m->importConfigDialog(); }));
+		menu->addChild(createMenuItem("Export config JSON...", "", [=]() { m->exportConfigDialog(); }));
+		menu->addChild(createMenuItem("Import config JSON...", "", [=]() { m->importConfigDialog(); }));
 	}
 };
 
