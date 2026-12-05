@@ -90,3 +90,10 @@ Persistent project memory for the agent across sessions. Update this file when d
 - JSON save/load + export/import (formatVersion 2).
 - Build/dist passes. Not copied to Desktop test builds.
 - Gaps still to do: copy/paste, rename, per-slot review/edit UI, debounce, undo/history, clearer default-controller behavior, more status/readouts.
+
+## 2026-12-05 - Finish pass
+- Control-agnostic mapping: MIDI values map linearly to target param range (buttons can control sliders, continuous can control buttons). Note off supported for mappings.
+- Added copy/paste mapping and context, clear context/mapping/navigation actions, mapping status count action.
+- Added export/import menu actions.
+- Build/dist passes: `ConFlyp-2.0.0-mac-arm64.vcvplugin`.
+- Remaining limits: no rename-context text UI (use JSON export/import), no per-slot manual editor screen (auto-assign + clear/copy/paste workflow), no undo history/debounce polish yet.
