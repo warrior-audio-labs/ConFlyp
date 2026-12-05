@@ -94,7 +94,6 @@ struct ConFlyp : Module {
 	bool hasClipboardContext = false;
 	int64_t argsFrame = 0;
 	std::string statusText = "Idle";
-	bool statusDirty = true;
 
 	enum AssignState { ASSIGN_IDLE, ASSIGN_TARGET, ASSIGN_MIDI };
 	AssignState assignState = ASSIGN_IDLE;
@@ -310,8 +309,13 @@ struct ConFlyp : Module {
 		ParamQuantity* pq = target->paramQuantities[a.targetParamId];
 		if (!pq) return;
 		float t = normalize(a, value);
-		float scaled = pq->getMinValue() + t * (pq->getMaxValue() - pq->getMinValue());
-		pq->setValue(clamp(scaled, pq->getMinValue(), pq->getMaxValue()));
+		if (!std::isfinite(t)) return;
+		float minV = pq->getMinValue();
+		float maxV = pq->getMaxValue();
+		if (!std::isfinite(minV) || !std::isfinite(maxV)) return;
+		float scaled = minV + t * (maxV - minV);
+		if (!std::isfinite(scaled)) return;
+		pq->setValue(clamp(scaled, minV, maxV));
 	}
 
 	void setActiveContext(int idx) {
@@ -486,6 +490,13 @@ struct ConFlyp : Module {
 		setStatus("Mapping pasted.");
 	}
 	void copySelectedContext() { clipboardContext = contexts[selectedContext()]; hasClipboardContext = true; setStatus("Context copied."); }
+	void cancelLearnActions() {
+		learnMode = LEARN_NONE;
+		learnSlotMidiArmed = false;
+		learnSlotTargetArmed = false;
+		if (assignState != ASSIGN_IDLE) cancelAssign();
+		else setStatus("Learn/assign actions canceled.");
+	}
 	void pasteSelectedContext() {
 		if (!hasClipboardContext) { setStatus("No context copied."); return; }
 		json_t* oldJ = dataToJson();
@@ -594,6 +605,17 @@ struct ConFlyp : Module {
 
 	void process(const ProcessArgs& args) override {
 		argsFrame = args.frame;
+		if (!isEditMode()) {
+			// Don't keep edit-only armed states active in live mode.
+			learnSlotTargetArmed = false;
+			learnSlotMidiArmed = false;
+			if (assignState != ASSIGN_IDLE) {
+				staged.clear();
+				assignState = ASSIGN_IDLE;
+				assignCurrentSlot = -1;
+				setStatus("Assignment canceled (switched to Live mode).");
+			}
+		}
 
 		int sc = selectedContext();
 		int sm = selectedMapping();
@@ -608,22 +630,21 @@ struct ConFlyp : Module {
 			std::string target = a.hasTarget ? (a.targetModuleName + ": " + a.targetParamName) : "(empty)";
 			setStatus(string::f("Slot %d %s | C%d %s ch%d #%d", ss + 1, target.c_str(), a.midi.controllerIndex+1, typeName, a.midi.channel, a.midi.number));
 		} else {
-			// Keep selected slot updated from params (edit mode)
-			applyParamsToSlot();
+			// Keep selected slot updated from params (edit mode only).
+			if (isEditMode())
+				applyParamsToSlot();
 		}
 
 		if (assignTrig.process(params[ASSIGN_PARAM].getValue() >= 0.5f)) startAssign();
 		if (confirmTrig.process(params[CONFIRM_PARAM].getValue() >= 0.5f)) confirmAssign();
 		if (cancelTrig.process(params[CANCEL_PARAM].getValue() >= 0.5f)) cancelAssign();
 		if (learnSlotTrig.process(params[LEARN_SLOT_MIDI_PARAM].getValue() >= 0.5f)) {
-			learnSlotMidiArmed = true;
-			learnSlotTargetArmed = false;
-			setStatus(string::f("Learning MIDI for slot %d. Move a control.", selectedSlot() + 1));
+			if (!isEditMode()) { setStatus("Switch to Edit mode to learn slot MIDI."); }
+			else { learnSlotMidiArmed = true; learnSlotTargetArmed = false; setStatus(string::f("Learning MIDI for slot %d. Move a control.", selectedSlot() + 1)); }
 		}
 		if (learnSlotTargetTrig.process(params[LEARN_SLOT_TARGET_PARAM].getValue() >= 0.5f)) {
-			learnSlotTargetArmed = true;
-			learnSlotMidiArmed = false;
-			setStatus(string::f("Learning target for slot %d. Touch a control.", selectedSlot() + 1));
+			if (!isEditMode()) { setStatus("Switch to Edit mode to learn slot target."); }
+			else { learnSlotTargetArmed = true; learnSlotMidiArmed = false; setStatus(string::f("Learning target for slot %d. Touch a control.", selectedSlot() + 1)); }
 		}
 		if (clearSlotTrig.process(params[CLEAR_SLOT_PARAM].getValue() >= 0.5f)) {
 			currentSlot() = ControlAssignment();
@@ -988,6 +1009,7 @@ struct ConFlypWidget : ModuleWidget {
 		menu->addChild(mapNameField);
 		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssign(); }));
 		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssign(); }));
+		menu->addChild(createMenuItem("Cancel learn/assign actions", "", [=]() { m->cancelLearnActions(); }));
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Learn context switch for selected context", "", [=]() { m->learnMode = ConFlyp::LEARN_CTX_SWITCH; m->setStatus("Move MIDI control for context switch."); }));
