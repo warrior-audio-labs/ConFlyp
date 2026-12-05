@@ -79,3 +79,14 @@ Persistent project memory for the agent across sessions. Update this file when d
 - 4 MIDI controller device selectors (Controller 1-4). If only one MIDI controller is present, default to that one.
 - Assignment flow: select context/mapping, do assigning, controls are placed in slots automatically (auto-next free slot). Status must remain readable.
 - 4 controller selectors will live in the context menu (Controller 1-4 MIDI device), with clear labels.\n- Two modes: Edit mode and Live play mode. In Edit mode mapping navigation changes selected mapping for editing only; in Live play mode it changes active mapping for performance only.\n- Mode will be a single panel switch/param: Edit / Live play (recommended and confirmed).\n- Controller learn/source identification: auto-detect from Controller 1-4 selections; if only one controller is set up/present, default to Controller 1.\n- Design decisions now sufficient to start redesign/build pass.\n
+## 2026-12-05 - Rebuild started (foundation)
+- Replaced scaffold with new data model: 16 contexts x 4 mappings x 92 control assignments.
+- Added 4 MIDI controller inputs/selectors (context menu Controller 1-4 MIDI device).
+- Added Mode switch (Edit/Live play), selected/active context+mapping params, status, assign/confirm/cancel.
+- Auto-assign flow in Edit mode: touch target -> move MIDI -> staged to next free slot; confirm saves, cancel discards.
+- MIDI learn auto-detects controller source (which of 4 inputs).
+- Context switch + next/prev context + mapping nav (next/prev/encoder) MIDI learn.
+- Live mode applies active context+active mapping only.
+- JSON save/load + export/import (formatVersion 2).
+- Build/dist passes. Not copied to Desktop test builds.
+- Gaps still to do: copy/paste, rename, per-slot review/edit UI, debounce, undo/history, clearer default-controller behavior, more status/readouts.
