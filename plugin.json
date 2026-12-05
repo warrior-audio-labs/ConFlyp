@@ -1,0 +1,27 @@
+{
+  "slug": "ConFlyp",
+  "name": "ConFlyp",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "Warrior Audio Labs",
+  "author": "Warrior Audio Labs",
+  "authorEmail": "",
+  "authorUrl": "",
+  "pluginUrl": "",
+  "manualUrl": "",
+  "sourceUrl": "",
+  "donateUrl": "",
+  "changelogUrl": "",
+  "modules": [
+    {
+      "slug": "ConFlyp",
+      "name": "ConFlyp",
+      "description": "Accessible live performance MIDI context-switching module for RackAccess.",
+      "tags": [
+        "MIDI",
+        "Utility",
+        "Controller"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+# Memory Writes - ConFlyp
+
+Persistent project memory for the agent across sessions. Update this file when decisions are made, builds are made, issues are found, or important context changes.
+
+## 2026-12-05 - Initial concept/spec
+
+### Project
+- Working name: `ConFlyp` (may change)
+- Brand: Warrior Audio Labs
+- Separate VCV Rack plugin/module (not map23)
+- Purpose: live performance MIDI context-switching module
+
+### Confirmed by user
+- One active context at a time; other contexts stored for later recall.
+- Setup MIDI controllers/channels first.
+- Select context slot, open context menu, click assign/start assignment.
+- Assign controls by touching VCV target then moving MIDI control (group-learn style), staged in memory.
+- Confirm assignments to save; cancel to discard.
+- Rename context option.
+- Context switch MIDI learn (map a MIDI button/control to switch to context).
+- Cross-machine compatibility via patch JSON + export/import JSON.
+- User agreed with recommendations: only active context responds; switching mappings only (no surprise value resets in v1).
+
+### Files created
+- `AGENTS.md`
+- `ConFlyp_Design_Spec.md`
+- `MemoryWrites.md`
+
+### Next step
+- Refine v1 details (slot counts, context-switch MIDI types, mapping capacity, exact menu names/workflow).
+
+## 2026-12-05 - v1 size decision
+- User confirmed v1 trial size: **16 contexts, 1 mapping per context** (initial).
+- Updated decision: **16 contexts, 4 mappings per context**.
+
+
+## 2026-12-05 - Name change and navigation feature
+- Module/project name changed to **ConFlyp** (Warrior Audio Labs). Project folder renamed to `/Users/studiomac/Documents/open code projects/ConFlyp/`.
+- Confirmed feature: context menu option to assign MIDI encoder/buttons to move/select between mappings within a context.
+
+
+## 2026-12-05 - v1 behavior decisions
+- Context switch triggers: MIDI notes/buttons, CC, and Program Change allowed.
+- Next/previous context actions included in v1 (MIDI-learnable).
+- Mapping navigation: user can choose either two MIDI buttons (prev/next) or encoder/CC to move between mappings within a context.
+- Each mapping stores map23-style settings (target + MIDI type/channel/number + min/max/slew/enabled).
+- Mappings must also be bound to MIDI controller/device (as well as channel and other message info), with cross-machine portability considerations.
+
+## 2026-12-05 - Implementation plan
+- Added `ConFlyp_Implementation_Plan.md` (scaffold, data model, core behavior, MIDI binding/portability, UI/accessibility, quality pass).

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="152.4mm" height="128.5mm" viewBox="0 0 152.4 128.5">
+  <rect width="152.4" height="128.5" fill="#20262d"/>
+  <text x="6" y="8" font-family="Arial, sans-serif" font-size="5" fill="#f2f2f2">ConFlyp</text>
+  <text x="6" y="13" font-family="Arial, sans-serif" font-size="2.4" fill="#d0d6dc">Warrior Audio Labs live MIDI context switcher</text>
+  <text x="10" y="32" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Context</text>
+  <text x="40" y="32" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Active</text>
+  <text x="70" y="32" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Mapping</text>
+  <text x="100" y="32" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Status</text>
+  <text x="10" y="62" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Assign</text>
+  <text x="40" y="62" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Confirm</text>
+  <text x="70" y="62" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Cancel</text>
+  <text x="10" y="92" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Enabled</text>
+  <text x="40" y="92" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Type</text>
+  <text x="70" y="92" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Channel</text>
+  <text x="100" y="92" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Number</text>
+  <text x="10" y="122" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Min</text>
+  <text x="40" y="122" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Max</text>
+  <text x="70" y="122" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2">Slew</text>
+</svg>

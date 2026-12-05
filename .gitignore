@@ -1,0 +1,12 @@
+/build/
+/dist/
+/dep/
+/.vscode/
+/.DS_Store
+*.dylib
+*.so
+*.dll
+*.dSYM
+plugin.dll
+plugin.dylib
+plugin.so
