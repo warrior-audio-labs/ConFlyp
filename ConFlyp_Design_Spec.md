@@ -113,8 +113,22 @@ Map23-style fields (per assignment):
 - **Assignment flow:** user selects a context/mapping, does assigning, and controls are placed into slots automatically (auto-next free slot). No manual slot picking required for normal assignment.
 - Slot placement/status must still be visible/readable for accessibility (clear status like “Assigned to slot 12”).
 
+## Confirmed design decisions (2026-12-05)
+- **92 physical controls = 92 control assignments per mapping** (each assignment = 1 MIDI control mapped to 1 VCV target).
+- **4 MIDI controller device selectors** (Controller 1-4) in the **context menu** (clear labels). If only one MIDI controller is present, default to that one.
+- **Assignment flow:** user selects a context/mapping, does assigning, and controls are placed into slots automatically (auto-next free slot). No manual slot picking required for normal assignment.
+- Slot placement/status must still be visible/readable for accessibility (clear status like “Assigned to slot 12”).
+
+## Confirmed design decisions (2026-12-05)
+- **92 physical controls = 92 control assignments per mapping** (each assignment = 1 MIDI control mapped to 1 VCV target).
+- **4 MIDI controller device selectors** (Controller 1-4) in the **context menu** (clear labels). If only one MIDI controller is present, default to that one.
+- **Assignment flow:** user selects a context/mapping, does assigning, and controls are placed into slots automatically (auto-next free slot). No manual slot picking required for normal assignment.
+- Slot placement/status must still be visible/readable for accessibility (clear status like “Assigned to slot 12”).
+- **Two modes:** Edit mode and Live play mode.
+  - In **Edit mode**, mapping navigation changes the **selected mapping for editing** only.
+  - In **Live play mode**, mapping navigation changes the **active mapping for performance** only (does not change edit selection).
+
 ## Open design decisions (still to confirm before coding this structure)
-- Where the 4 controller selectors live (module params vs context menu) while staying RackAccess-friendly.
-- How mapping navigation behaves (moves selected mapping, active mapping, or both) — must be explicit.
+- How to switch between Edit mode and Live play mode (module control/menu/MIDI action).
 - Whether controller 1 is the only default active source when one device is present, and how controls from controllers 2-4 are learned/identified.
 

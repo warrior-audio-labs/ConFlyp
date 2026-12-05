@@ -78,3 +78,4 @@ Persistent project memory for the agent across sessions. Update this file when d
 - 92 physical controls = 92 control assignments per mapping (1 MIDI control -> 1 VCV target each).
 - 4 MIDI controller device selectors (Controller 1-4). If only one MIDI controller is present, default to that one.
 - Assignment flow: select context/mapping, do assigning, controls are placed in slots automatically (auto-next free slot). Status must remain readable.
+- 4 controller selectors will live in the context menu (Controller 1-4 MIDI device), with clear labels.\n- Two modes: Edit mode and Live play mode. In Edit mode mapping navigation changes selected mapping for editing only; in Live play mode it changes active mapping for performance only.\n
