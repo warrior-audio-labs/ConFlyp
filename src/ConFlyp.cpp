@@ -75,6 +75,10 @@ struct ConFlyp : Module {
 
 	std::array<ContextDef, kContexts> contexts{};
 	std::array<midi::InputQueue, kControllers> controllerInputs{};
+	MappingSet clipboardMapping;
+	bool hasClipboardMapping = false;
+	ContextDef clipboardContext;
+	bool hasClipboardContext = false;
 	int64_t argsFrame = 0;
 	std::string statusText = "Idle";
 	bool statusDirty = true;
@@ -184,28 +188,41 @@ struct ConFlyp : Module {
 		return defaultControllerIndex();
 	}
 
-	bool bindingMatches(const MidiBinding& b, const midi::Message& msg, int sourceIndex) {
+	bool bindingMatches(const MidiBinding& b, const midi::Message& msg, int sourceIndex, bool triggerOnly = false) {
 		if (b.controllerIndex != sourceIndex) {
-			// allow fallback: if binding was learned on default and names match
+			// Different controller input; ignore.
+			return false;
 		}
 		int ch = (int)msg.getChannel() + 1;
 		if (b.channel != 0 && b.channel != ch) return false;
 		uint8_t st = msg.getStatus();
 		switch (b.type) {
-			case MSG_CC: return st == 0xb && (int)msg.getNote() == b.number;
-			case MSG_NOTE: return st == 0x9 && msg.getValue() > 0 && (int)msg.getNote() == b.number;
-			case MSG_PITCH_BEND: return st == 0xe;
-			case MSG_PROGRAM_CHANGE: return st == 0xc && (int)msg.getNote() == b.number;
-			default: return false;
+			case MSG_CC:
+				return st == 0xb && (int)msg.getNote() == b.number;
+			case MSG_NOTE:
+				if ((int)msg.getNote() != b.number) return false;
+				if (st == 0x9 && msg.getValue() > 0) return true;
+				if (st == 0x8) return !triggerOnly; // note off = value 0 for mappings
+				if (st == 0x9 && msg.getValue() == 0) return !triggerOnly;
+				return false;
+			case MSG_PITCH_BEND:
+				return st == 0xe;
+			case MSG_PROGRAM_CHANGE:
+				return st == 0xc && (int)msg.getNote() == b.number;
+			default:
+				return false;
 		}
 	}
 
 	int midiValue(const MidiBinding& b, const midi::Message& msg) const {
 		uint8_t st = msg.getStatus();
 		if (b.type == MSG_CC && st == 0xb) return msg.getValue();
-		if (b.type == MSG_NOTE && st == 0x9) return msg.getValue();
+		if (b.type == MSG_NOTE) {
+			if (st == 0x9) return msg.getValue(); // 0-127
+			if (st == 0x8) return 0;
+		}
 		if (b.type == MSG_PITCH_BEND && st == 0xe) return ((int)msg.getValue() << 7 | (int)msg.getNote()) - 8192;
-		if (b.type == MSG_PROGRAM_CHANGE && st == 0xc) return msg.getNote();
+		if (b.type == MSG_PROGRAM_CHANGE && st == 0xc) return 127;
 		return 0;
 	}
 
@@ -213,6 +230,8 @@ struct ConFlyp : Module {
 		float n = 0.f;
 		if (a.midi.type == MSG_PITCH_BEND) n = clamp(((float)value + 8192.f) / 16383.f, 0.f, 1.f);
 		else n = clamp((float)value / 127.f, 0.f, 1.f);
+		// Control-agnostic: source value maps linearly to target range.
+		// This allows buttons->sliders, continuous->buttons, etc.
 		return a.minValue + n * (a.maxValue - a.minValue);
 	}
 
@@ -381,18 +400,18 @@ struct ConFlyp : Module {
 		if (learnMode != LEARN_NONE) { processLearnMode(msg, sourceIndex); return; }
 		if (assignState == ASSIGN_MIDI) { stageMidi(msg, sourceIndex); return; }
 
-		if (hasNextCtx && bindingMatches(nextCtxTrig, msg, sourceIndex)) { nextContext(); return; }
-		if (hasPrevCtx && bindingMatches(prevCtxTrig, msg, sourceIndex)) { prevContext(); return; }
-		if (hasMapNext && bindingMatches(mapNextTrig, msg, sourceIndex)) { moveMapping(+1); return; }
-		if (hasMapPrev && bindingMatches(mapPrevTrig, msg, sourceIndex)) { moveMapping(-1); return; }
-		if (hasMapEncoder && bindingMatches(mapEncoderTrig, msg, sourceIndex)) {
+		if (hasNextCtx && bindingMatches(nextCtxTrig, msg, sourceIndex, true)) { nextContext(); return; }
+		if (hasPrevCtx && bindingMatches(prevCtxTrig, msg, sourceIndex, true)) { prevContext(); return; }
+		if (hasMapNext && bindingMatches(mapNextTrig, msg, sourceIndex, true)) { moveMapping(+1); return; }
+		if (hasMapPrev && bindingMatches(mapPrevTrig, msg, sourceIndex, true)) { moveMapping(-1); return; }
+		if (hasMapEncoder && bindingMatches(mapEncoderTrig, msg, sourceIndex, false)) {
 			int v = midiValue(mapEncoderTrig, msg);
 			int idx = clamp((int)std::round((clamp((float)v,0.f,127.f)/127.f) * (kMappingsPerContext-1)), 0, kMappingsPerContext-1);
 			selectMappingAbsolute(idx);
 			return;
 		}
 		for (int c = 0; c < kContexts; c++) {
-			if (contexts[c].hasSwitchTrigger && bindingMatches(contexts[c].switchTrigger, msg, sourceIndex)) { setActiveContext(c); return; }
+			if (contexts[c].hasSwitchTrigger && bindingMatches(contexts[c].switchTrigger, msg, sourceIndex, true)) { setActiveContext(c); return; }
 		}
 
 		// Only active context/mapping in Live mode? Spec says active mapping for performance in live mode.
@@ -675,6 +694,11 @@ struct ConFlypWidget : ModuleWidget {
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Assign controls", "", [=]() { m->startAssign(); }));
+		menu->addChild(createMenuItem("Show selected mapping status", "", [=]() {
+			auto& ms = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
+			int used = 0; for (int i=0;i<kSlotsPerMapping;i++) if (ms.slots[i].hasTarget) used++;
+			m->setStatus(string::f("Context %d Mapping %d: %d/%d slots used.", m->selectedContext()+1, m->selectedMapping()+1, used, kSlotsPerMapping));
+		}));
 		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssign(); }));
 		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssign(); }));
 
@@ -685,12 +709,39 @@ struct ConFlypWidget : ModuleWidget {
 		menu->addChild(createMenuItem("Learn next mapping trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_NEXT; m->setStatus("Move MIDI control for next mapping."); }));
 		menu->addChild(createMenuItem("Learn previous mapping trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_PREV; m->setStatus("Move MIDI control for previous mapping."); }));
 		menu->addChild(createMenuItem("Learn mapping encoder/CC trigger", "", [=]() { m->learnMode = ConFlyp::LEARN_MAP_ENCODER; m->setStatus("Move MIDI encoder/CC for mapping selection."); }));
+		menu->addChild(createMenuItem("Clear context switch for selected context", "", [=]() { m->contexts[m->selectedContext()].hasSwitchTrigger = false; m->contexts[m->selectedContext()].switchTrigger = MidiBinding(); m->setStatus("Context switch cleared."); }));
+		menu->addChild(createMenuItem("Clear context/navigation triggers", "", [=]() { m->hasNextCtx=m->hasPrevCtx=m->hasMapNext=m->hasMapPrev=m->hasMapEncoder=false; m->nextCtxTrig=m->prevCtxTrig=m->mapNextTrig=m->mapPrevTrig=m->mapEncoderTrig=MidiBinding(); m->setStatus("Navigation triggers cleared."); }));
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Clear selected mapping assignments", "", [=]() {
 			auto& ms = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
 			for (int i=0;i<kSlotsPerMapping;i++) ms.slots[i] = ControlAssignment();
 			m->setStatus("Selected mapping cleared.");
+		}));
+		menu->addChild(createMenuItem("Clear all mappings in selected context", "", [=]() {
+			for (int mp=0; mp<kMappingsPerContext; mp++)
+				for (int i=0;i<kSlotsPerMapping;i++) m->contexts[m->selectedContext()].mappings[mp].slots[i] = ControlAssignment();
+			m->setStatus("Selected context mappings cleared.");
+		}));
+		menu->addChild(createMenuItem("Copy selected mapping", "", [=]() {
+			m->clipboardMapping = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
+			m->hasClipboardMapping = true;
+			m->setStatus("Mapping copied.");
+		}));
+		menu->addChild(createMenuItem("Paste to selected mapping", "", [=]() {
+			if (!m->hasClipboardMapping) { m->setStatus("No mapping copied."); return; }
+			m->contexts[m->selectedContext()].mappings[m->selectedMapping()] = m->clipboardMapping;
+			m->setStatus("Mapping pasted.");
+		}));
+		menu->addChild(createMenuItem("Copy selected context", "", [=]() {
+			m->clipboardContext = m->contexts[m->selectedContext()];
+			m->hasClipboardContext = true;
+			m->setStatus("Context copied.");
+		}));
+		menu->addChild(createMenuItem("Paste to selected context", "", [=]() {
+			if (!m->hasClipboardContext) { m->setStatus("No context copied."); return; }
+			m->contexts[m->selectedContext()] = m->clipboardContext;
+			m->setStatus("Context pasted.");
 		}));
 		menu->addChild(createMenuItem("Export config JSON...", "", [=]() { m->exportConfigDialog(); }));
 		menu->addChild(createMenuItem("Import config JSON...", "", [=]() { m->importConfigDialog(); }));
