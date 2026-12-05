@@ -97,3 +97,12 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Added export/import menu actions.
 - Build/dist passes: `ConFlyp-2.0.0-mac-arm64.vcvplugin`.
 - Remaining limits: no rename-context text UI (use JSON export/import), no per-slot manual editor screen (auto-assign + clear/copy/paste workflow), no undo history/debounce polish yet.
+
+## 2026-12-05 - Unfinished items implemented (pass)
+- Added focused control-slot editor params: Control slot, Slot enabled, Slot controller, Slot MIDI type/channel/number, min/max/slew, Learn slot MIDI, Clear slot.
+- Added auto-sync of selected slot params and slot MIDI learn.
+- Added context rename text field in context menu (type + Enter).
+- Added basic undo/history for confirm/import/clear/paste/rename.
+- Added simple debounce for context/mapping trigger actions.
+- Control-agnostic mapping retained.
+- Build/dist passes: `dist/ConFlyp-2.0.0-mac-arm64.vcvplugin`.
