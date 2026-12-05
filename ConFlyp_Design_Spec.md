@@ -129,6 +129,8 @@ Map23-style fields (per assignment):
   - In **Live play mode**, mapping navigation changes the **active mapping for performance** only (does not change edit selection).
 - **Mode control:** one panel switch/param labeled Mode (Edit / Live play).
 
-## Open design decisions (still to confirm before coding this structure)
-- When learning a control, how ConFlyp identifies which of the 4 controllers it came from (auto-detect from selected Controller 1-4 devices recommended).
+- **Controller identification during learn:** auto-detect which controller the MIDI came from by matching incoming message to Controller 1-4 selections. If only one controller is set up/present, default to Controller 1.
+
+## Open design decisions
+- None currently blocking the first redesign pass.
 
