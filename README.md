@@ -1,10 +1,6 @@
 # ConFlyp
 
-<!-- OWNER DESCRIPTION TEXT GOES HERE: the module owner will type/paste the
-     description of what this module is. The agent replaces this comment block
-     with that verbatim text. Everything below is written by the agent. -->
-
-_Placeholder — module description to be supplied by the owner._
+This is ConFlyp. A VCV rack plugin, and I believe it adds something very special to VCV rack. I am a blind user, and I wanted to control VCV rack with a MIDI control that I have in my studio. I wanted a way to assign different buttons to different parts of the controller and move through them at the press of a button. This plugin uses something called contexts. A context is the state of a particular set of controls, for example, mixer or effects. You map different controls to different contexts and move through these contexts at the press of a button. This was designed for blind people to use VCV rack in a more accessible way, as well as for my own personal use. It is completely compatible with the rack access plugin and should be 100% usable by those blind users using screen readers. It was vibe coded with AI, open code specifically. I am not a software developer and I do not claim to be. If you are a user then feel free to enjoy this plugin and report any bugs or errors that you find. And if you are a developer and feel that you can contribute to this project meaningfully and make meaningful improvements to the plugin, then I look forward to your contributions.
 
 An accessible live-performance MIDI context-switching module for VCV Rack,
 built RackAccess-first. ConFlyp lets one MIDI setup control different sets of
