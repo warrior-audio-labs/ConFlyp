@@ -1,12 +1,8 @@
-/build/
-/dist/
-/dep/
-/.vscode/
-/.DS_Store
-*.dylib
-*.so
-*.dll
-*.dSYM
-plugin.dll
+# Build artefacts (never committed)
+build/
+dep/
+deps/
+dist/
 plugin.dylib
-plugin.so
+*.vcvplugin
+.DS_Store

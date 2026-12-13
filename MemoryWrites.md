@@ -124,3 +124,51 @@ Persistent project memory for the agent across sessions. Update this file when d
 - Added learn-slot-target/midi edit-mode guards.
 - Kept trigger debounce and controller-source matching strict by controller input index.
 - Verified build + dist pass.
+
+## 2026-12-06 - Note toggle, MIDI Macro, and sweep fixes
+- MIDI note behavior changed to **toggle** by default (note press toggles target on/off; note release ignored for toggle). CC/Pitch Bend/Program Change unchanged.
+- Added **MIDI Macro** action (button + menu item: "MIDI Macro (one MIDI control to many targets)").
+  - Flow: capture MIDI first -> touch multiple target parameters -> Confirm assignments (or Cancel).
+  - Each target is staged as a separate normal slot in the selected mapping.
+  - New slots copy the same MIDI binding and use current slot Min/Max/Slew defaults.
+  - Includes status messages, no-free-slots warning, and duplicate staged target prevention.
+- Sweep fixes:
+  - Fixed MIDI Macro target capture in widget (`ASSIGN_MACRO_TARGETS` was not included in touch-capture condition).
+  - Locked assign/MIDI Macro to starting context/mapping so selection changes mid-assign do not save to wrong mapping.
+  - Added `onReset()` cleanup for note toggle/assignment state.
+- Built successfully. Test build packaged/copied only when user explicitly requested.
+- Deferred possible task (2026-12-10, do not implement without explicit future user go-ahead): opt-in spoken MIDI-move feedback without moving focus, via macOS accessibility announcement from a throttled worker thread (default Off, appended param). User declined for now: any crash risk is unacceptable in a live environment. Full risk/design note recorded in the main workspace MemoryWrites.md (2026-12-10 entry on deferred ConFlyp/Map23 spoken MIDI feedback). The existing Status-parameter bump alone is not reliable enough and focus-stealing is explicitly unwanted.
+
+## 2026-12-11 - Rename dialogue (matches Quant8 flow)
+
+- Owner requested ConFlyp renaming to follow the Quant8 flow while keeping ConFlyp's select-first-on-panel behaviour.
+- Removed the inline context-menu text fields ("Rename selected context/mapping (type then Enter)" labels + fields).
+- Context menu now has "Rename selected context..." and "Rename selected mapping..." items. Activating one closes the menu and opens a centred rename dialogue (`ConFlypRenameDialog` overlay): heading, text field pre-filled with the selected context/mapping name and focused on open (Tab chains to OK), hint line, OK and Cancel buttons. Enter in the field or OK commits; Escape, Cancel, or clicking outside cancels. Selection indices are captured when the dialogue opens.
+- Commit semantics preserved exactly: non-empty text only; undo via existing `pushUndo` with dataToJson snapshots ("rename ConFlyp context"/"rename ConFlyp mapping"); status announcements unchanged ("Context renamed to %s." / "Mapping renamed to %s.").
+- Built clean (`-Wall -Wextra`), packaged plain-named `ConFlyp-mac-arm64.vcvplugin` to `/Users/studiomac/Desktop/test builds/mac/vcv rack plugins/ConFlyp/`, clean-installed in Rack. Installed `plugin.dylib` SHA-256 `308d0eee4099f0b3dfc40f0d403012ac352668f4cd94dfa11c0b13809a99138c`, verified identical to dist. Restart Rack to pick up. Owner runtime testing of dialogue focus/button activation pending.
+
+## 2026-12-11 (later) - Rename flow reverted to inline menu fields (RackAccess native prompt)
+
+- Owner re-test in Quant8 showed the custom dialogue overlay never appears under RackAccess: RackAccess captures plugin menus into its own native macOS menus, tracks keyboard focus internally (never sets Rack's selected widget during tab navigation), and its supported text-entry path is converting menu TextFields into "Edit ..." items opening its own native prompt dialog with OK/Cancel (platformPromptValue).
+- ConFlyp renaming reverted from the custom dialogue overlay to the original inline context-menu fields ("Rename selected context/mapping (type then Enter):" + pre-filled fields), restoring exact prior behaviour including pushUndo dataToJson snapshots, non-empty-only commits, and status announcements. Under RackAccess each field now presents as the native Edit dialogue; with a mouse it is the classic type+Enter menu field.
+- Same revert applied across Quant8, FD16, FD16 Expander, Crossfire, Crossfire Expander, Librarian Legend in the same pass. Rebuilt clean, packaged plain-named, clean-installed. Installed plugin.dylib SHA-256 6aa10abe57a91dc96c80b1134d07ae879455714adc77b3e60e771b7c43d42430, verified identical to dist. Restart Rack to pick up. Owner re-test pending.
+
+## 2026-12-11 (later) - Rename labels removed (dimmed-label trap)
+
+- Same fix as the other suite modules: the "Rename selected context/mapping (type then Enter):" MenuLabels render in RackAccess menus as dimmed non-selectable lines and were mistaken for the rename options themselves. RackAccess derives its converted "Edit ..." item label from the text field's placeholder (textFieldLabel()), not from preceding labels.
+- Removed both MenuLabels; fields now carry placeholders "Rename selected context" / "Rename selected mapping" (also shown as grey placeholder text for mouse users). The converted menu now has a single enabled Edit item per field opening the native dialogue. Commit/undo/status behaviour unchanged from the restored inline-field version.
+- Rebuilt clean, packaged plain-named, clean-installed. Installed plugin.dylib SHA-256 a612942ce797246f59e01d9bbcf0e44694741c703b40e699e2e41920120cae9c, verified identical to dist. Restart Rack to pick up. Owner re-test pending.
+
+## 2026-12-11 (later) - Rename commits deferred for RackAccess native prompt path
+
+- Owner re-test in Quant8 showed the same failure mode in the restored inline fields: RackAccess's native Edit dialogue applies text via TextField::setText() (ChangeEvent/onChange), never synthesising Enter, so onSelectKey-only commits were silently dropped while appearing to succeed.
+- Fix: ConFlyp context/mapping rename fields now record pending renames on onChange (kind + captured context/mapping indices + text, WeakPtr to field); module widget step() commits via the new commitPendingRename() once the field is destroyed. Enter in the field still commits immediately (and clears pending); Escape clears pending. Commit semantics preserved exactly (non-empty only, pushUndo dataToJson snapshots, same status strings) — logic centralised in module commitRename(kind, ctx, map, text).
+- Same pattern applied to Quant8, Librarian Legend, FD16, FD16 Expander, Crossfire, Crossfire Expander. Rebuilt clean, packaged plain-named, clean-installed. Installed plugin.dylib SHA-256 425a81d7bf0e5d805ce3349617ea58dfa31a19f75d7728fdc24dce39e66a9a57, verified identical to dist. Restart Rack to pick up. Owner re-test pending.
+
+## 2026-12-12 - ConFlyp explained document
+
+- Owner requested a plain-English document explaining what ConFlyp does, its current limitations, and its proposed role in the live set.
+- Created `ConFlyp_Explained.md` in this project folder from the current source (`src/ConFlyp.cpp`, post-panel-redesign build) cross-checked against `ConFlyp_Design_Spec.md`: contexts/mappings/slots, Edit vs Live play, assign flow, MIDI Macro, slot editor, navigation triggers, renaming, copy/paste/export; panel layout after Chunk 9; honest limitations including silent live moves (spoken feedback deferred for crash safety, owner decision 2026-12-10), no MIDI-out/hardware follow-back and knob jump, slew stored but not applied in `applyAssignment`, fixed ceilings (16x4x92, 4 controllers), learnable message types only, controller-slot (not device-name) matching, module-ID target fragility, duplicate-assignment behaviour, navigation-consumes-message, trigger debounce, touch-capture via Rack (RackAccess keyboard-focus capture untested), non-undoable slot learn/clear, and the unenforced per-context Enabled flag. One accuracy fix in-pass: direct context-switch triggers always set the active context even in Edit mode, unlike next/prev and mapping triggers.
+- Proposed live role documented: Session Mod runs internal scene/sequence logic, ConFlyp is the tactile performance surface, VoiceOver/RackAccess runs setup; contexts as songs/sections, mappings as layers, macros as gestures, note toggles for mutes; pre-gig build/rehearse/export workflow and by-ear test-first list.
+- Documentation only: no code, IDs, plugin.json, or installed build changed. No repackage needed. Owner runtime testing items listed in the document remain pending.
+- Correction (owner instruction, 2026-12-12): `ConFlyp_Explained.md` moved from this project folder to the main workspace folder `/Users/studiomac/Documents/open code projects/VCV Rack accessible modules/ConFlyp_Explained.md` (SHA-256 e0a0c6c925b2647f2a3ce5256081f583169d0b357ff08768b43de877087476ee, verified identical before/after the move; no content change, no self-path references inside the document). The entry above recording its creation in this folder is superseded by this move.

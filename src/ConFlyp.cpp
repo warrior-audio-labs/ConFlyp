@@ -80,6 +80,7 @@ struct ConFlyp : Module {
 		LEARN_SLOT_MIDI_PARAM,
 		CLEAR_SLOT_PARAM,
 		LEARN_SLOT_TARGET_PARAM,
+		MIDI_MACRO_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId { INPUTS_LEN };
@@ -88,6 +89,7 @@ struct ConFlyp : Module {
 
 	std::array<ContextDef, kContexts> contexts{};
 	std::array<midi::InputQueue, kControllers> controllerInputs{};
+	std::array<std::array<std::array<bool, kSlotsPerMapping>, kMappingsPerContext>, kContexts> noteToggleState{};
 	MappingSet clipboardMapping;
 	bool hasClipboardMapping = false;
 	ContextDef clipboardContext;
@@ -95,13 +97,17 @@ struct ConFlyp : Module {
 	int64_t argsFrame = 0;
 	std::string statusText = "Idle";
 
-	enum AssignState { ASSIGN_IDLE, ASSIGN_TARGET, ASSIGN_MIDI };
+	enum AssignState { ASSIGN_IDLE, ASSIGN_TARGET, ASSIGN_MIDI, ASSIGN_MACRO_MIDI, ASSIGN_MACRO_TARGETS };
 	AssignState assignState = ASSIGN_IDLE;
 	struct Staged { int slot = -1; ControlAssignment a; };
 	std::vector<Staged> staged;
 	int assignNextSlot = 0;
 	int assignCurrentSlot = -1;
+	int assignContext = 0;
+	int assignMapping = 0;
 	ControlAssignment assignPending;
+	MidiBinding macroBinding;
+	bool macroBindingCaptured = false;
 	int64_t lastTouchedModuleId = -1;
 	int lastTouchedParamId = -1;
 
@@ -110,7 +116,7 @@ struct ConFlyp : Module {
 	bool hasNextCtx=false, hasPrevCtx=false, hasMapNext=false, hasMapPrev=false, hasMapEncoder=false;
 	MidiBinding nextCtxTrig, prevCtxTrig, mapNextTrig, mapPrevTrig, mapEncoderTrig;
 
-	dsp::SchmittTrigger assignTrig, confirmTrig, cancelTrig;
+	dsp::SchmittTrigger assignTrig, confirmTrig, cancelTrig, macroTrig;
 	dsp::SchmittTrigger learnSlotTrig, clearSlotTrig, learnSlotTargetTrig;
 
 	int lastSelectedContext = -1;
@@ -150,6 +156,7 @@ struct ConFlyp : Module {
 		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 31.f, 0.f, "Status");
 		paramQuantities[STATUS_PARAM]->snapEnabled = true;
 		configButton(ASSIGN_PARAM, "Assign controls");
+		configButton(MIDI_MACRO_PARAM, "MIDI Macro");
 		configButton(CONFIRM_PARAM, "Confirm assignments");
 		configButton(CANCEL_PARAM, "Cancel assignments");
 
@@ -179,6 +186,36 @@ struct ConFlyp : Module {
 	}
 
 	int selectedContext() { return clamp((int)std::round(params[CONTEXT_PARAM].getValue()), 0, kContexts-1); }
+
+	bool renamePending = false;
+	int renamePendingKind = 0;
+	int renamePendingCtx = 0;
+	int renamePendingMap = 0;
+	std::string renamePendingText;
+	rack::WeakPtr<ui::TextField> renameFieldPtr;
+	void commitRename(int kind, int ctx, int map, const std::string& n) {
+		if (n.empty())
+			return;
+		ctx = clamp(ctx, 0, kContexts - 1);
+		json_t* oldJ = dataToJson();
+		if (kind == 0) {
+			contexts[ctx].name = n;
+			pushUndo("rename ConFlyp context", oldJ);
+			setStatus(string::f("Context renamed to %s.", n.c_str()));
+		} else {
+			map = clamp(map, 0, kMappingsPerContext - 1);
+			contexts[ctx].mappings[map].name = n;
+			pushUndo("rename ConFlyp mapping", oldJ);
+			setStatus(string::f("Mapping renamed to %s.", n.c_str()));
+		}
+	}
+	void commitPendingRename() {
+		if (!renamePending)
+			return;
+		renamePending = false;
+		renameFieldPtr.set(NULL);
+		commitRename(renamePendingKind, renamePendingCtx, renamePendingMap, renamePendingText);
+	}
 	int activeContext() { return clamp((int)std::round(params[ACTIVE_CONTEXT_PARAM].getValue()), 0, kContexts-1); }
 	int selectedMapping() { return clamp((int)std::round(params[MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
 	int activeMapping() { return clamp((int)std::round(params[ACTIVE_MAPPING_PARAM].getValue()), 0, kMappingsPerContext-1); }
@@ -383,14 +420,38 @@ struct ConFlyp : Module {
 		learnSlotMidiArmed = false;
 		learnSlotTargetArmed = false;
 		staged.clear();
-		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
+		macroBindingCaptured = false;
+		assignContext = selectedContext();
+		assignMapping = selectedMapping();
+		MappingSet& ms = contexts[assignContext].mappings[assignMapping];
 		assignNextSlot = findNextFreeSlot(ms, 0);
 		if (assignNextSlot < 0) { setStatus("No free slots in this mapping."); return; }
 		assignCurrentSlot = -1;
 		assignPending = ControlAssignment();
 		assignState = ASSIGN_TARGET;
 		lastTouchedModuleId = -1; lastTouchedParamId = -1;
-		setStatus(string::f("Assign: touch target for slot %d.", assignNextSlot + 1));
+		setStatus(string::f("Assign: touch target for slot %d (Context %d Mapping %d).", assignNextSlot + 1, assignContext + 1, assignMapping + 1));
+	}
+
+	void startMidiMacro() {
+		if (!isEditMode()) { setStatus("Switch to Edit mode to use MIDI Macro."); return; }
+		if (assignState != ASSIGN_IDLE) { setStatus("Assignment already active. Confirm or cancel first."); return; }
+		learnMode = LEARN_NONE;
+		learnSlotMidiArmed = false;
+		learnSlotTargetArmed = false;
+		staged.clear();
+		assignContext = selectedContext();
+		assignMapping = selectedMapping();
+		MappingSet& ms = contexts[assignContext].mappings[assignMapping];
+		assignNextSlot = findNextFreeSlot(ms, 0);
+		if (assignNextSlot < 0) { setStatus("No free slots in this mapping."); return; }
+		assignCurrentSlot = -1;
+		assignPending = ControlAssignment();
+		macroBinding = MidiBinding();
+		macroBindingCaptured = false;
+		assignState = ASSIGN_MACRO_MIDI;
+		lastTouchedModuleId = -1; lastTouchedParamId = -1;
+		setStatus(string::f("MIDI Macro: move or press the MIDI control to capture it (Context %d Mapping %d).", assignContext + 1, assignMapping + 1));
 	}
 
 	void cancelAssign() {
@@ -398,13 +459,14 @@ struct ConFlyp : Module {
 		staged.clear();
 		assignState = ASSIGN_IDLE;
 		assignCurrentSlot = -1;
+		macroBindingCaptured = false;
 		setStatus(n > 0 ? string::f("Assignments canceled (%d staged).", n) : "Assignments canceled.");
 	}
 
 	void confirmAssign() {
 		if (staged.empty()) { setStatus("No staged assignments to confirm."); return; }
 		json_t* oldJ = dataToJson();
-		MappingSet& ms = contexts[selectedContext()].mappings[selectedMapping()];
+		MappingSet& ms = contexts[assignContext].mappings[assignMapping];
 		for (auto& s : staged) {
 			if (s.slot >= 0 && s.slot < kSlotsPerMapping) ms.slots[s.slot] = s.a;
 		}
@@ -412,11 +474,13 @@ struct ConFlyp : Module {
 		staged.clear();
 		assignState = ASSIGN_IDLE;
 		assignCurrentSlot = -1;
+		macroBindingCaptured = false;
 		pushUndo("confirm ConFlyp assignments", oldJ);
-		setStatus(string::f("Saved %d assignment%s to Context %d Mapping %d.", n, n==1?"":"s", selectedContext()+1, selectedMapping()+1));
+		setStatus(string::f("Saved %d assignment%s to Context %d Mapping %d.", n, n==1?"":"s", assignContext + 1, assignMapping + 1));
 	}
 
 	void captureTarget(Module* targetModule, int paramId) {
+		if (assignState == ASSIGN_MACRO_TARGETS) { captureMacroTarget(targetModule, paramId); return; }
 		if (assignState != ASSIGN_TARGET || !targetModule) return;
 		if (targetModule == this) return;
 		if (paramId < 0 || paramId >= (int)targetModule->params.size()) return;
@@ -432,6 +496,56 @@ struct ConFlyp : Module {
 		lastTouchedParamId = paramId;
 		assignState = ASSIGN_MIDI;
 		setStatus(string::f("Slot %d target captured. Move MIDI control.", assignCurrentSlot + 1));
+	}
+
+	void captureMacroTarget(Module* targetModule, int paramId) {
+		if (assignState != ASSIGN_MACRO_TARGETS || !macroBindingCaptured || !targetModule) return;
+		if (targetModule == this) return;
+		if (paramId < 0 || paramId >= (int)targetModule->params.size()) return;
+		for (auto& stg : staged) {
+			if (stg.a.targetModuleId == targetModule->id && stg.a.targetParamId == paramId) {
+				setStatus("MIDI Macro: that target is already staged.");
+				lastTouchedModuleId = targetModule->id;
+				lastTouchedParamId = paramId;
+				return;
+			}
+		}
+		MappingSet& ms = contexts[assignContext].mappings[assignMapping];
+		// Find next free slot not used by staged
+		int slot = -1;
+		for (int i = 0; i < kSlotsPerMapping; i++) {
+			int idx = (assignNextSlot + i) % kSlotsPerMapping;
+			if (ms.slots[idx].hasTarget) continue;
+			bool used = false;
+			for (auto& stg : staged) if (stg.slot == idx) { used = true; break; }
+			if (used) continue;
+			slot = idx; break;
+		}
+		if (slot < 0) {
+			assignState = ASSIGN_IDLE;
+			macroBindingCaptured = false;
+			setStatus(string::f("No free slots left. %d target%s staged. Press Confirm assignments.", (int)staged.size(), staged.size()==1?"":"s"));
+			return;
+		}
+		ControlAssignment a;
+		a.enabled = true;
+		a.hasTarget = true;
+		a.targetModuleId = targetModule->id;
+		a.targetParamId = paramId;
+		a.targetModuleName = targetModule->model ? targetModule->model->name : "Module";
+		a.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
+		a.midi = macroBinding;
+		// Use current slot's min/max/slew as defaults (as agreed)
+		ControlAssignment& cur = currentSlot();
+		a.minValue = cur.minValue;
+		a.maxValue = cur.maxValue;
+		a.slewMs = cur.slewMs;
+		Staged s; s.slot = slot; s.a = a;
+		staged.push_back(s);
+		assignNextSlot = (slot + 1) % kSlotsPerMapping;
+		lastTouchedModuleId = targetModule->id;
+		lastTouchedParamId = paramId;
+		setStatus(string::f("MIDI Macro: added target %d (%s %s). Touch next target or Confirm.", (int)staged.size(), a.targetModuleName.c_str(), a.targetParamName.c_str()));
 	}
 
 	bool isSupportedLearnMessage(const midi::Message& msg) const {
@@ -455,6 +569,15 @@ struct ConFlyp : Module {
 	}
 
 	void stageMidi(const midi::Message& msg, int sourceIndex) {
+		if (assignState == ASSIGN_MACRO_MIDI) {
+			if (!isSupportedLearnMessage(msg)) return;
+			macroBinding = bindingFromMessage(msg, sourceIndex);
+			macroBindingCaptured = true;
+			assignState = ASSIGN_MACRO_TARGETS;
+			lastTouchedModuleId = -1; lastTouchedParamId = -1;
+			setStatus("MIDI Macro: MIDI control captured. Touch target parameters, then press Confirm assignments.");
+			return;
+		}
 		if (assignState != ASSIGN_MIDI) return;
 		if (!isSupportedLearnMessage(msg)) return;
 		assignPending.midi = bindingFromMessage(msg, sourceIndex);
@@ -489,7 +612,7 @@ struct ConFlyp : Module {
 	void clearSelectedMapping() {
 		json_t* oldJ = dataToJson();
 		auto& ms = contexts[selectedContext()].mappings[selectedMapping()];
-		for (int i=0;i<kSlotsPerMapping;i++) ms.slots[i] = ControlAssignment();
+		for (int i=0;i<kSlotsPerMapping;i++) { ms.slots[i] = ControlAssignment(); noteToggleState[selectedContext()][selectedMapping()][i] = false; }
 		pushUndo("clear ConFlyp mapping", oldJ);
 		syncParamsFromSlot();
 		setStatus("Selected mapping cleared.");
@@ -497,7 +620,7 @@ struct ConFlyp : Module {
 	void clearSelectedContextMappings() {
 		json_t* oldJ = dataToJson();
 		for (int mp=0; mp<kMappingsPerContext; mp++)
-			for (int i=0;i<kSlotsPerMapping;i++) contexts[selectedContext()].mappings[mp].slots[i] = ControlAssignment();
+			for (int i=0;i<kSlotsPerMapping;i++) { contexts[selectedContext()].mappings[mp].slots[i] = ControlAssignment(); noteToggleState[selectedContext()][mp][i] = false; }
 		pushUndo("clear ConFlyp context mappings", oldJ);
 		syncParamsFromSlot();
 		setStatus("Selected context mappings cleared.");
@@ -576,14 +699,25 @@ struct ConFlyp : Module {
 		// Only active context/mapping in Live mode? Spec says active mapping for performance in live mode.
 		// In edit mode we still allow listening? Better only apply in live mode to avoid surprises.
 		if (isEditMode()) return;
-		ContextDef& ctx = contexts[activeContext()];
-		MappingSet& ms = ctx.mappings[activeMapping()];
+		const int cIdx = activeContext();
+		const int mIdx = activeMapping();
+		ContextDef& ctx = contexts[cIdx];
+		MappingSet& ms = ctx.mappings[mIdx];
 		for (int i = 0; i < kSlotsPerMapping; i++) {
 			ControlAssignment& a = ms.slots[i];
 			if (!a.enabled || !a.hasTarget) continue;
 			if (a.midi.controllerIndex != sourceIndex) continue;
 			if (!bindingMatches(a.midi, msg, sourceIndex)) continue;
-			applyAssignment(a, midiValue(a.midi, msg));
+			if (a.midi.type == MSG_NOTE) {
+				uint8_t st = msg.getStatus();
+				bool isPress = (st == 0x9 && msg.getValue() > 0);
+				if (!isPress)
+					continue; // ignore note-off/release for toggle behavior
+				noteToggleState[cIdx][mIdx][i] = !noteToggleState[cIdx][mIdx][i];
+				applyAssignment(a, noteToggleState[cIdx][mIdx][i] ? 127 : 0);
+			} else {
+				applyAssignment(a, midiValue(a.midi, msg));
+			}
 		}
 	}
 
@@ -625,6 +759,21 @@ struct ConFlyp : Module {
 		return true;
 	}
 
+	void onReset() override {
+		Module::onReset();
+		for (auto& c : noteToggleState)
+			for (auto& m : c)
+				m.fill(false);
+		staged.clear();
+		assignState = ASSIGN_IDLE;
+		assignCurrentSlot = -1;
+		macroBindingCaptured = false;
+		learnMode = LEARN_NONE;
+		learnSlotMidiArmed = false;
+		learnSlotTargetArmed = false;
+		statusText = "Idle";
+	}
+
 	void process(const ProcessArgs& args) override {
 		argsFrame = args.frame;
 		if (!isEditMode()) {
@@ -635,6 +784,7 @@ struct ConFlyp : Module {
 				staged.clear();
 				assignState = ASSIGN_IDLE;
 				assignCurrentSlot = -1;
+				macroBindingCaptured = false;
 				setStatus("Assignment canceled (switched to Live mode).");
 			}
 		}
@@ -658,6 +808,7 @@ struct ConFlyp : Module {
 		}
 
 		if (assignTrig.process(params[ASSIGN_PARAM].getValue() >= 0.5f)) startAssign();
+		if (macroTrig.process(params[MIDI_MACRO_PARAM].getValue() >= 0.5f)) startMidiMacro();
 		if (confirmTrig.process(params[CONFIRM_PARAM].getValue() >= 0.5f)) confirmAssign();
 		if (cancelTrig.process(params[CANCEL_PARAM].getValue() >= 0.5f)) cancelAssign();
 		if (learnSlotTrig.process(params[LEARN_SLOT_MIDI_PARAM].getValue() >= 0.5f)) {
@@ -865,7 +1016,9 @@ struct ConFlypWidget : ModuleWidget {
 		ModuleWidget::step();
 		auto* m = dynamic_cast<ConFlyp*>(module);
 		if (!m || !APP || !APP->scene || !APP->scene->rack) return;
-		if (m->assignState == ConFlyp::ASSIGN_TARGET || m->learnSlotTargetArmed) {
+		if (m->renamePending && !m->renameFieldPtr.get())
+			m->commitPendingRename();
+		if (m->assignState == ConFlyp::ASSIGN_TARGET || m->assignState == ConFlyp::ASSIGN_MACRO_TARGETS || m->learnSlotTargetArmed) {
 			ParamWidget* touched = APP->scene->rack->getTouchedParam();
 			if (touched && touched->getParamQuantity()) {
 				ParamQuantity* pq = touched->getParamQuantity();
@@ -904,29 +1057,30 @@ struct ConFlypWidget : ModuleWidget {
 		// Mode / context / mapping / status (contiguous group)
 		addParam(createParamCentered<CKSS>(Vec(x, 45.f), module, ConFlyp::MODE_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 45.f), module, ConFlyp::CONTEXT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 45.f), module, ConFlyp::ACTIVE_CONTEXT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 45.f), module, ConFlyp::MAPPING_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 45.f), module, ConFlyp::MAPPING_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 45.f), module, ConFlyp::ACTIVE_CONTEXT_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 45.f), module, ConFlyp::ACTIVE_MAPPING_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 140.f, 45.f), module, ConFlyp::STATUS_PARAM));
-
-		// Assignment actions
-		addParam(createParamCentered<VCVButton>(Vec(x + 20.f, 85.f), module, ConFlyp::ASSIGN_PARAM));
-		addParam(createParamCentered<VCVButton>(Vec(x + 60.f, 85.f), module, ConFlyp::CONFIRM_PARAM));
-		addParam(createParamCentered<VCVButton>(Vec(x + 100.f, 85.f), module, ConFlyp::CANCEL_PARAM));
 
 		// Focused control-slot editor (auto-assign places slots; this allows review/edit)
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 120.f), module, ConFlyp::CONTROL_SLOT_PARAM));
-		addParam(createParamCentered<CKSS>(Vec(x + 28.f, 120.f), module, ConFlyp::SLOT_ENABLED_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 120.f), module, ConFlyp::SLOT_CONTROLLER_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 120.f), module, ConFlyp::SLOT_TYPE_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 120.f), module, ConFlyp::SLOT_CHANNEL_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 140.f, 120.f), module, ConFlyp::SLOT_NUMBER_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 120.f), module, ConFlyp::STATUS_PARAM));
+		addParam(createParamCentered<CKSS>(Vec(x + 56.f, 120.f), module, ConFlyp::SLOT_ENABLED_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 120.f), module, ConFlyp::SLOT_CONTROLLER_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 120.f), module, ConFlyp::SLOT_TYPE_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 140.f, 120.f), module, ConFlyp::SLOT_CHANNEL_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 168.f, 120.f), module, ConFlyp::SLOT_NUMBER_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 150.f), module, ConFlyp::SLOT_MIN_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 150.f), module, ConFlyp::SLOT_MAX_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 56.f, 150.f), module, ConFlyp::SLOT_SLEW_PARAM));
 		addParam(createParamCentered<VCVButton>(Vec(x + 84.f, 150.f), module, ConFlyp::LEARN_SLOT_MIDI_PARAM));
 		addParam(createParamCentered<VCVButton>(Vec(x + 112.f, 150.f), module, ConFlyp::CLEAR_SLOT_PARAM));
 		addParam(createParamCentered<VCVButton>(Vec(x + 140.f, 150.f), module, ConFlyp::LEARN_SLOT_TARGET_PARAM));
+
+		// Assignment actions (below the slot editor)
+		addParam(createParamCentered<VCVButton>(Vec(x + 20.f, 185.f), module, ConFlyp::ASSIGN_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 55.f, 185.f), module, ConFlyp::MIDI_MACRO_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 95.f, 185.f), module, ConFlyp::CONFIRM_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 135.f, 185.f), module, ConFlyp::CANCEL_PARAM));
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -942,6 +1096,7 @@ struct ConFlypWidget : ModuleWidget {
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Assign controls", "", [=]() { m->startAssign(); }));
+		menu->addChild(createMenuItem("MIDI Macro (one MIDI control to many targets)", "", [=]() { m->startMidiMacro(); }));
 		menu->addChild(createMenuItem("Show selected mapping status", "", [=]() {
 			auto& ms = m->contexts[m->selectedContext()].mappings[m->selectedMapping()];
 			int used = 0; for (int i=0;i<kSlotsPerMapping;i++) if (ms.slots[i].hasTarget) used++;
@@ -983,21 +1138,23 @@ struct ConFlypWidget : ModuleWidget {
 
 		struct ContextNameField : ui::TextField {
 			ConFlyp* module = nullptr;
-			void step() override {
-				ui::TextField::step();
-				if (!module) return;
-				// keep text in sync if empty
+			int contextIdx = 0;
+			void onChange(const ChangeEvent& e) override {
+				ui::TextField::onChange(e);
+				if (module) {
+					module->renamePending = true;
+					module->renamePendingKind = 0;
+					module->renamePendingCtx = contextIdx;
+					module->renamePendingMap = 0;
+					module->renamePendingText = text;
+					module->renameFieldPtr = this;
+				}
 			}
 			void onSelectKey(const event::SelectKey& e) override {
 				if (e.action == GLFW_PRESS && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
 					if (module) {
-						std::string n = text;
-						if (!n.empty()) {
-							json_t* oldJ = module->dataToJson();
-							module->contexts[module->selectedContext()].name = n;
-							module->pushUndo("rename ConFlyp context", oldJ);
-							module->setStatus(string::f("Context renamed to %s.", n.c_str()));
-						}
+						module->renamePending = false;
+						module->commitRename(0, contextIdx, 0, text);
 					}
 					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
 					if (overlay) overlay->requestDelete();
@@ -1005,6 +1162,8 @@ struct ConFlypWidget : ModuleWidget {
 					return;
 				}
 				if (e.key == GLFW_KEY_ESCAPE) {
+					if (module)
+						module->renamePending = false;
 					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
 					if (overlay) overlay->requestDelete();
 					e.consume(this);
@@ -1013,25 +1172,34 @@ struct ConFlypWidget : ModuleWidget {
 				ui::TextField::onSelectKey(e);
 			}
 		};
-		menu->addChild(createMenuLabel("Rename selected context (type then Enter):"));
 		ContextNameField* nameField = new ContextNameField;
 		nameField->box.size.x = 220.f;
 		nameField->module = m;
+		nameField->contextIdx = m->selectedContext();
 		nameField->text = m->contexts[m->selectedContext()].name;
+		nameField->placeholder = "Rename selected context";
 		menu->addChild(nameField);
 
 		struct MappingNameField : ui::TextField {
 			ConFlyp* module = nullptr;
+			int contextIdx = 0;
+			int mappingIdx = 0;
+			void onChange(const ChangeEvent& e) override {
+				ui::TextField::onChange(e);
+				if (module) {
+					module->renamePending = true;
+					module->renamePendingKind = 1;
+					module->renamePendingCtx = contextIdx;
+					module->renamePendingMap = mappingIdx;
+					module->renamePendingText = text;
+					module->renameFieldPtr = this;
+				}
+			}
 			void onSelectKey(const event::SelectKey& e) override {
 				if (e.action == GLFW_PRESS && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
 					if (module) {
-						std::string n = text;
-						if (!n.empty()) {
-							json_t* oldJ = module->dataToJson();
-							module->contexts[module->selectedContext()].mappings[module->selectedMapping()].name = n;
-							module->pushUndo("rename ConFlyp mapping", oldJ);
-							module->setStatus(string::f("Mapping renamed to %s.", n.c_str()));
-						}
+						module->renamePending = false;
+						module->commitRename(1, contextIdx, mappingIdx, text);
 					}
 					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
 					if (overlay) overlay->requestDelete();
@@ -1039,6 +1207,8 @@ struct ConFlypWidget : ModuleWidget {
 					return;
 				}
 				if (e.key == GLFW_KEY_ESCAPE) {
+					if (module)
+						module->renamePending = false;
 					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
 					if (overlay) overlay->requestDelete();
 					e.consume(this);
@@ -1047,11 +1217,13 @@ struct ConFlypWidget : ModuleWidget {
 				ui::TextField::onSelectKey(e);
 			}
 		};
-		menu->addChild(createMenuLabel("Rename selected mapping (type then Enter):"));
 		MappingNameField* mapNameField = new MappingNameField;
 		mapNameField->box.size.x = 220.f;
 		mapNameField->module = m;
+		mapNameField->contextIdx = m->selectedContext();
+		mapNameField->mappingIdx = m->selectedMapping();
 		mapNameField->text = m->contexts[m->selectedContext()].mappings[m->selectedMapping()].name;
+		mapNameField->placeholder = "Rename selected mapping";
 		menu->addChild(mapNameField);
 		menu->addChild(createMenuItem("Confirm assignments", "", [=]() { m->confirmAssign(); }));
 		menu->addChild(createMenuItem("Cancel assignments", "", [=]() { m->cancelAssign(); }));
