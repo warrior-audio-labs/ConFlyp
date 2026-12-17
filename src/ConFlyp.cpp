@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "MantraBridge.hpp"
 #include <history.hpp>
 #include <osdialog.h>
 #include <algorithm>
@@ -183,6 +184,7 @@ struct ConFlyp : Module {
 			for (int m = 0; m < kMappingsPerContext; m++)
 				contexts[c].mappings[m].name = string::f("Mapping %d", m + 1);
 		}
+		initBridge();
 	}
 
 	int selectedContext() { return clamp((int)std::round(params[CONTEXT_PARAM].getValue()), 0, kContexts-1); }
@@ -193,6 +195,75 @@ struct ConFlyp : Module {
 	int renamePendingMap = 0;
 	std::string renamePendingText;
 	rack::WeakPtr<ui::TextField> renameFieldPtr;
+
+	mantra::MantraBridge bridge;
+	bool bridgeCapsWritten = false;
+	static int mappingCompositeIndex(int ctx, int map) { return ctx * kMappingsPerContext + map + 1; }
+	static void mappingFromComposite(int composite, int& ctx, int& map) {
+		composite = clamp(composite - 1, 0, kContexts * kMappingsPerContext - 1);
+		ctx = composite / kMappingsPerContext;
+		map = composite % kMappingsPerContext;
+	}
+
+	void syncBridgeNames() {
+		for (int c = 0; c < kContexts; c++) {
+			bridge.setTarget("context", c + 1, contexts[c].name);
+			for (int m = 0; m < kMappingsPerContext; m++)
+				bridge.setTarget("mapping", mappingCompositeIndex(c, m), contexts[c].mappings[m].name);
+		}
+		bridge.writeNames();
+	}
+
+	void initBridge() {
+		bridge.init(this, "ConFlyp", "ConFlyp", "ConFlyp");
+		bridge.renameKinds = {"context", "mapping"};
+		bridge.invokeActions = {};
+		bridge.onRename = [this](const std::string& kind, int index, const std::string& name, int contextIndex) -> std::string {
+			if (kind == "context") {
+				int ctx = index - 1;
+				if (ctx < 0 || ctx >= kContexts) throw std::runtime_error("Context out of range.");
+				std::string n = mantra::MantraBridge::sanitize(name);
+				if (n.empty()) n = string::f("Context %d", index);
+				if (contexts[ctx].name == n) return string::f("Context %d is already called %s.", index, n.c_str());
+				commitRename(0, ctx, 0, n);
+				bridge.setTarget("context", index, contexts[ctx].name);
+				bridge.writeNames();
+				return string::f("Renamed context %d to %s.", index, contexts[ctx].name.c_str());
+			}
+			if (kind == "mapping") {
+				int ctx = -1;
+				int map = -1;
+				if (contextIndex >= 1 && contextIndex <= kContexts) {
+					ctx = contextIndex - 1;
+					map = index - 1;
+				} else {
+					// composite index 1-64 or active-context mapping 1-4
+					if (index >= 1 && index <= kContexts * kMappingsPerContext && index > kMappingsPerContext) {
+						mappingFromComposite(index, ctx, map);
+					} else {
+						ctx = activeContext();
+						map = index - 1;
+					}
+				}
+				if (ctx < 0 || ctx >= kContexts) throw std::runtime_error("Context out of range.");
+				if (map < 0 || map >= kMappingsPerContext) throw std::runtime_error("Mapping out of range.");
+				std::string n = mantra::MantraBridge::sanitize(name);
+				if (n.empty()) n = string::f("Mapping %d", map + 1);
+				if (contexts[ctx].mappings[map].name == n)
+					return string::f("Context %d mapping %d is already called %s.", ctx + 1, map + 1, n.c_str());
+				commitRename(1, ctx, map, n);
+				bridge.setTarget("mapping", mappingCompositeIndex(ctx, map), contexts[ctx].mappings[map].name);
+				bridge.writeNames();
+				return string::f("Renamed context %d mapping %d to %s.", ctx + 1, map + 1, contexts[ctx].mappings[map].name.c_str());
+			}
+			throw std::runtime_error("Unknown rename target.");
+		};
+		bridge.onInvoke = [](const std::string& /*action*/) -> std::string {
+			throw std::runtime_error("No actions are available for this module.");
+		};
+		syncBridgeNames();
+	}
+
 	void commitRename(int kind, int ctx, int map, const std::string& n) {
 		if (n.empty())
 			return;
@@ -202,11 +273,15 @@ struct ConFlyp : Module {
 			contexts[ctx].name = n;
 			pushUndo("rename ConFlyp context", oldJ);
 			setStatus(string::f("Context renamed to %s.", n.c_str()));
+			bridge.setTarget("context", ctx + 1, contexts[ctx].name);
+			bridge.writeNames();
 		} else {
 			map = clamp(map, 0, kMappingsPerContext - 1);
 			contexts[ctx].mappings[map].name = n;
 			pushUndo("rename ConFlyp mapping", oldJ);
 			setStatus(string::f("Mapping renamed to %s.", n.c_str()));
+			bridge.setTarget("mapping", mappingCompositeIndex(ctx, map), contexts[ctx].mappings[map].name);
+			bridge.writeNames();
 		}
 	}
 	void commitPendingRename() {
@@ -1008,6 +1083,7 @@ struct ConFlyp : Module {
 		// Backward-ish safety: if only one controller is set, keep it as controller 1 default.
 		int setCount = 0; for (int i=0;i<kControllers;i++) if (controllerIsSet(i)) setCount++;
 		(void)setCount;
+		syncBridgeNames();
 	}
 };
 
@@ -1018,6 +1094,12 @@ struct ConFlypWidget : ModuleWidget {
 		if (!m || !APP || !APP->scene || !APP->scene->rack) return;
 		if (m->renamePending && !m->renameFieldPtr.get())
 			m->commitPendingRename();
+		if (!m->bridgeCapsWritten && !m->bridge.moduleId().empty()) {
+			m->bridge.writeCaps();
+			m->syncBridgeNames();
+			m->bridgeCapsWritten = true;
+		}
+		m->bridge.step(system::getTime());
 		if (m->assignState == ConFlyp::ASSIGN_TARGET || m->assignState == ConFlyp::ASSIGN_MACRO_TARGETS || m->learnSlotTargetArmed) {
 			ParamWidget* touched = APP->scene->rack->getTouchedParam();
 			if (touched && touched->getParamQuantity()) {
