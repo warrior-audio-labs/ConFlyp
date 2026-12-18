@@ -154,8 +154,7 @@ struct ConFlyp : Module {
 		paramQuantities[MAPPING_PARAM]->snapEnabled = true;
 		configParam<ActiveMappingParamQuantity>(ACTIVE_MAPPING_PARAM, 0.f, kMappingsPerContext - 1, 0.f, "Active mapping");
 		paramQuantities[ACTIVE_MAPPING_PARAM]->snapEnabled = true;
-		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 31.f, 0.f, "Status");
-		paramQuantities[STATUS_PARAM]->snapEnabled = true;
+		configButton<StatusParamQuantity>(STATUS_PARAM, "Status (read only)");
 		configButton(ASSIGN_PARAM, "Assign controls");
 		configButton(MIDI_MACRO_PARAM, "MIDI Macro");
 		configButton(CONFIRM_PARAM, "Confirm assignments");
@@ -1145,7 +1144,7 @@ struct ConFlypWidget : ModuleWidget {
 
 		// Focused control-slot editor (auto-assign places slots; this allows review/edit)
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x, 120.f), module, ConFlyp::CONTROL_SLOT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 28.f, 120.f), module, ConFlyp::STATUS_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(x + 28.f, 120.f), module, ConFlyp::STATUS_PARAM));
 		addParam(createParamCentered<CKSS>(Vec(x + 56.f, 120.f), module, ConFlyp::SLOT_ENABLED_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 84.f, 120.f), module, ConFlyp::SLOT_CONTROLLER_PARAM));
 		addParam(createParamCentered<RoundBlackKnob>(Vec(x + 112.f, 120.f), module, ConFlyp::SLOT_TYPE_PARAM));
